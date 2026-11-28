@@ -257,43 +257,61 @@ class DirectoryContext {
     }
     this.code = C.DIRECTORY_NOT_TRUSTED;
     for (const raw of docs) {
-      const { snapshot, trust } = this.verify(raw);
-      if (!snapshot) continue;
-      let atHead;
-      try {
-        atHead = snapshot.at(this.head);
-      } catch {
-        this.code = C.DIRECTORY_HEAD_NOT_FOUND;
-        continue;
-      }
-      this.trusted.push(snapshot);
-      if (this.atHead === null || (trust === DIRECTORY_TRUST.PINNED_HEAD && this.trust !== DIRECTORY_TRUST.PINNED_HEAD)) {
-        Object.assign(this, { atHead, trust, code: "" });
+      for (const { snapshot, trust } of this.verify(raw)) {
+        let atHead;
+        try {
+          atHead = snapshot.at(this.head);
+        } catch {
+          if (this.atHead === null) this.code = C.DIRECTORY_HEAD_NOT_FOUND;
+          continue;
+        }
+        this.trusted.push(snapshot);
+        if (this.atHead === null || (trust === DIRECTORY_TRUST.PINNED_HEAD && this.trust !== DIRECTORY_TRUST.PINNED_HEAD)) {
+          Object.assign(this, { atHead, trust, code: "" });
+        }
       }
     }
   }
 
+  // verify returns every way a directory document is trusted, as in the Go
+  // verifier (offlineproof directoryContext.verify):
+  // - up to each pinned head the record's head precedes, on the hash chain
+  //   alone (PINNED_HEAD);
+  // - in full when the TENANT_KEY_DIRECTORY key vouches for every entry
+  //   (VOUCHED_BY_INTENTRAX).
+  // Both count for the compromise check, so a KEY_COMPROMISE entry after a
+  // pinned head is seen whenever the directory key is also supplied. Before
+  // SDK 1.12.1 the pinned snapshot alone was returned, which hid it.
   verify(raw) {
     const doc = typeof raw === "string" ? safeParse(raw) : raw;
-    for (const pinned of this.inputs.pinnedDirectoryHeads ?? []) {
+    const out = [];
+    if ((this.inputs.pinnedDirectoryHeads ?? []).length > 0) {
       try {
         const snapshot = parseDirectoryDocument(raw, selfAssertedDirectoryKeys(doc));
-        if (snapshot.tenantID !== this.tenantID) break;
-        const reached = snapshot.at(pinned);
-        reached.at(this.head); // the record's head is at or before the pinned head
-        return { snapshot: reached, trust: DIRECTORY_TRUST.PINNED_HEAD };
+        if (snapshot.tenantID === this.tenantID) {
+          for (const pinned of this.inputs.pinnedDirectoryHeads) {
+            try {
+              const reached = snapshot.at(pinned);
+              reached.at(this.head); // the record's head is at or before the pinned head
+              out.push({ snapshot: reached, trust: DIRECTORY_TRUST.PINNED_HEAD });
+            } catch {
+              // this pinned head is not in the document, or precedes the record's head
+            }
+          }
+        }
       } catch {
-        // try the next pinned head
+        // not a valid chain
       }
     }
-    if (!this.inputs.directoryKeys) return { snapshot: null, trust: "" };
-    try {
-      const snapshot = parseDirectoryDocument(raw, this.inputs.directoryKeys);
-      if (snapshot.tenantID !== this.tenantID) return { snapshot: null, trust: "" };
-      return { snapshot, trust: DIRECTORY_TRUST.VOUCHED_BY_INTENTRAX };
-    } catch {
-      return { snapshot: null, trust: "" };
+    if (this.inputs.directoryKeys) {
+      try {
+        const snapshot = parseDirectoryDocument(raw, this.inputs.directoryKeys);
+        if (snapshot.tenantID === this.tenantID) out.push({ snapshot, trust: DIRECTORY_TRUST.VOUCHED_BY_INTENTRAX });
+      } catch {
+        // not vouched
+      }
     }
+    return out;
   }
 }
 
