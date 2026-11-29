@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.12.1";
+const VERSION = "1.13.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -425,7 +425,7 @@ async function main(argv) {
   console.log(`Next: set INTENTRAX_API_KEY, then run from ${output.submit_sample.working_directory}:`);
   console.log(output.submit_sample.curl);
   console.log("Note: the default base URL http://127.0.0.1:8080 targets a locally run Intentrax engine; the hosted engine base URL is https://api.intentrax.com (override with --base-url or INTENTRAX_BASE_URL).");
-  console.log("INTENTRAX_API_KEY and your sandbox base URL are issued after an architectural review: https://www.intentrax.com/request-architectural-review");
+  console.log("Get a free INTENTRAX_API_KEY (admissions and verification, no signed proofs) by signing in: https://console.intentrax.com/sign-in — execute keys and your sandbox base URL follow a production review: https://www.intentrax.com/request-architectural-review");
   console.log("Offline check that works right now with no key: npx @intentrax/sdk check-init");
   console.log("See the whole assurance flow locally, no key or network (not production assurance): npx @intentrax/sdk sandbox");
   return 0;
@@ -2952,7 +2952,7 @@ function hostWiringGuideSource(adapterName, adapter, hookStarter, submitSample) 
     "export INTENTRAX_API_KEY=\"...\"",
     "```",
     "",
-    "`http://127.0.0.1:8080` targets a locally run Intentrax engine; the hosted engine base URL is `https://api.intentrax.com`. `INTENTRAX_API_KEY` and your sandbox base URL are issued after an architectural review at <https://www.intentrax.com/request-architectural-review>. Before you have a key, `npx @intentrax/sdk check-init` verifies this setup offline and works right now with no key.",
+    "`http://127.0.0.1:8080` targets a locally run Intentrax engine; the hosted engine base URL is `https://api.intentrax.com`. A free `INTENTRAX_API_KEY` (admissions and verification, no signed proofs) is available by signing in at <https://console.intentrax.com/sign-in>; execute keys and your sandbox base URL are issued after a production review at <https://www.intentrax.com/request-architectural-review>. Before you have a key, `npx @intentrax/sdk check-init` verifies this setup offline and works right now with no key.",
     "",
     "## Host Binding",
     "",

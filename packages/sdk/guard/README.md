@@ -42,8 +42,16 @@ arguments.
 | `--dry-run` | print what would change, including the merged settings file; write nothing |
 | `--local` | use `.claude/settings.local.json` (just you) instead of `.claude/settings.json` (shared with the repo) |
 | `--mcp` | also pin each stdio MCP server in `.mcp.json` and route it through `intentrax mcp proxy --on-drift block` (see below) |
-| `--dir <dir>` | the project directory (default: the current directory) |
+| `--dir <dir>` | the project directory (default: the current directory); never your home folder (see below) |
 | `--json` | machine-readable report |
+
+Run it inside a project folder. From 1.13.0 it refuses your home folder
+(and the folder holding `$CLAUDE_CONFIG_DIR`), and the dry run refuses it
+too: there `.claude/settings.json` is Claude Code's user-wide settings file,
+so the hook would run in every project and fail in each one that has no guard
+runtime of its own, while guarding none of them. If an older version was
+installed there, remove it with `npx @intentrax/sdk guard uninstall --purge`
+from your home folder; uninstall still works there.
 
 The install ends with a self-test. It sends the hook a `git push --force`
 call, which is never run, and expects `deny`. That writes the first local

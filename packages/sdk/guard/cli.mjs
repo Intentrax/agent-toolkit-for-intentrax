@@ -48,7 +48,9 @@ export function usage(invokedAs = "intentrax guard") {
 
 claude-code installs a Claude Code PreToolUse hook (matcher "*") in
 .claude/settings.json (--local: .claude/settings.local.json). Other settings
-and hooks are kept. Each tool call is classified with the scan rules:
+and hooks are kept. Run it inside a project: it refuses your home folder, where
+.claude/settings.json is Claude Code's user-wide settings file.
+Each tool call is classified with the scan rules:
   block  denied, with the reason shown to Claude (force-push, rm -rf of a root
          or home, DROP/TRUNCATE, terraform destroy, edits to the guard itself...)
   ask    Claude Code asks you (git push, deploys, publishes, recursive deletes,
@@ -123,7 +125,8 @@ function selfTest(projectDir) {
 
 async function cmdInstall(projectDir, opts, io) {
   const started = Date.now();
-  const res = install(projectDir, { local: Boolean(opts.local), dryRun: Boolean(opts["dry-run"]) });
+  // io.homeDir / io.claudeConfigDir exist for tests; undefined means the real ones.
+  const res = install(projectDir, { local: Boolean(opts.local), dryRun: Boolean(opts["dry-run"]), homeDir: io.homeDir, claudeConfigDir: io.claudeConfigDir });
   const lines = [...res.lines];
   let mcp = null;
   if (opts.mcp) {
@@ -314,7 +317,7 @@ export async function guardMain(argv = [], io = {}) {
   try {
     switch (sub) {
       case "claude-code":
-        return await cmdInstall(projectDir, opts, { out, err });
+        return await cmdInstall(projectDir, opts, { out, err, homeDir: io.homeDir, claudeConfigDir: io.claudeConfigDir });
       case "status":
         return await cmdStatus(projectDir, opts, { out, err });
       case "verify":

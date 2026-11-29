@@ -11,8 +11,10 @@ The package is public on npm (Apache-2.0). Everything below that says
 `check-init`, `verify-proof` (sandbox sample proofs, including tampered ones,
 are bundled at `examples/sandbox/`), `verify-pdf-receipt`, `sandbox` (the
 local assurance sandbox below), `scan`, `guard`, `policy`, `approve`,
-`readback` and `mcp`. Live execution
-keys and your sandbox base URL are issued after an architectural review at
+`readback` and `mcp`. A free key (admit and record your agent's requests,
+and verify any Intentrax proof) is available by signing in at
+<https://console.intentrax.com/sign-in>. Execution keys, signed proofs and your
+sandbox base URL are issued after a production review:
 <https://www.intentrax.com/request-architectural-review>.
 
 First-wave SDK lane for AI apps, MCP clients, SaaS products, browser-adjacent
@@ -66,7 +68,9 @@ Public surfaces:
   means no objection, and Claude Code's own permission rules still apply. It
   also applies the policy packs below. Every decision is appended to a local,
   hash-chained record that `guard verify` checks offline. No account, no
-  network; the record is local and not trust-bearing. See
+  network; the record is local and not trust-bearing. Run it inside a
+  project: from 1.13.0 it refuses your home folder, where
+  `.claude/settings.json` is Claude Code's user-wide settings file. See
   [guard/README.md](guard/README.md).
 - `intentrax policy list|show|hash|validate|init --from-scan|check` (1.10.0):
   open policy packs, one per scan category. Each is a C2 policy that decides

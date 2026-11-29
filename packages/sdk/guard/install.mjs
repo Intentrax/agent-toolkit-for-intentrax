@@ -15,8 +15,9 @@
 // kept unless --purge.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SDK_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -220,6 +221,32 @@ function settingsRel(local) {
   return local ? ".claude/settings.local.json" : ".claude/settings.json";
 }
 
+// A path as the file system names it, for comparing two folders: symlinks
+// resolved where the path exists, no trailing separator, and case-folded on
+// Windows and macOS, whose file systems ignore case by default.
+function canonicalDir(path) {
+  let p = resolve(path);
+  try {
+    p = realpathSync.native(p);
+  } catch {
+    // a folder that does not exist compares by its resolved name
+  }
+  p = p.replace(/[\\/]+$/, "") || p;
+  return process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p;
+}
+
+// Claude Code reads <home>/.claude/settings.json (or
+// $CLAUDE_CONFIG_DIR/settings.json) as its user-wide settings. Installing
+// "into" the home folder would put the hook there, so it would run in every
+// project and fail in each one that has no guard runtime of its own, while
+// guarding none of them. Returns "home", "config" or null.
+export function userSettingsConflict(projectDir, { homeDir = homedir(), claudeConfigDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
+  const project = canonicalDir(projectDir);
+  if (homeDir && project === canonicalDir(homeDir)) return "home";
+  if (claudeConfigDir && canonicalDir(join(projectDir, ".claude")) === canonicalDir(claudeConfigDir)) return "config";
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // MCP proxy wiring (opt-in)
 
@@ -379,8 +406,13 @@ export function planInstall(projectDir, { local = false } = {}) {
   return { settingsRel: rel, settingsPath, before, after: merged.text, action: merged.action };
 }
 
-export function install(projectDir, { local = false, dryRun = false } = {}) {
+export function install(projectDir, { local = false, dryRun = false, homeDir, claudeConfigDir } = {}) {
   if (!existsSync(projectDir)) throw new InstallError(`project directory ${projectDir} does not exist`);
+  const conflict = userSettingsConflict(projectDir, { homeDir, claudeConfigDir });
+  if (conflict !== null) {
+    const where = conflict === "home" ? "your home folder" : "the folder that holds Claude Code's config directory (CLAUDE_CONFIG_DIR)";
+    throw new InstallError(`${projectDir} is ${where}, so ${settingsRel(local)} there is Claude Code's user-wide settings file: the hook would run in every project and fail in each one without its own guard runtime. Nothing changed. Run this inside a project folder (cd into the repository), or pass --dir <project>.`);
+  }
   const plan = planInstall(projectDir, { local });
   const manifest = runtimeManifest();
   const lines = [];
