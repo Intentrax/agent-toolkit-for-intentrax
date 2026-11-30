@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.13.0";
+const VERSION = "1.14.2";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -327,8 +327,12 @@ async function main(argv) {
       try {
         options.preapprovalModule = await import("../preapproval/index.mjs");
         options.envelopeModule = await import("../envelope/index.mjs");
+        // 1.14.0: caller signatures (spec 04) and execution statements
+        // (spec 05) on the same records.
+        options.callerModule = await import("../caller/index.mjs");
+        options.executionModule = await import("../execution/index.mjs");
       } catch (error) {
-        fail(`this copy of the CLI cannot verify signed pre-approval records (preapproval/ or envelope/ is missing): ${stableErrorMessage(error)}`);
+        fail(`this copy of the CLI cannot verify signed pre-approval records (preapproval/, envelope/, caller/ or execution/ is missing): ${stableErrorMessage(error)}`);
       }
     }
     // Rendered-output binding (spec 10): outputbinding/ loads only when the
@@ -425,8 +429,10 @@ async function main(argv) {
   console.log(`Next: set INTENTRAX_API_KEY, then run from ${output.submit_sample.working_directory}:`);
   console.log(output.submit_sample.curl);
   console.log("Note: the default base URL http://127.0.0.1:8080 targets a locally run Intentrax engine; the hosted engine base URL is https://api.intentrax.com (override with --base-url or INTENTRAX_BASE_URL).");
-  console.log("Get a free INTENTRAX_API_KEY (admissions and verification, no signed proofs) by signing in: https://console.intentrax.com/sign-in — execute keys and your sandbox base URL follow a production review: https://www.intentrax.com/request-architectural-review");
-  console.log("Offline check that works right now with no key: npx @intentrax/sdk check-init");
+  console.log("Get a free INTENTRAX_API_KEY (admissions and verification, no signed proofs) by signing in: https://console.intentrax.com/sign-in?return_to=%2Fapp%2Fcustomer%2Fengine-access%3Ftrack%3Dfree — execute keys and your sandbox base URL follow a production review: https://www.intentrax.com/request-architectural-review");
+  // check-init requires --output-dir; print the directory init just wrote to.
+  const checkDir = options.outputDir || ".";
+  console.log(`Offline check that works right now with no key: npx @intentrax/sdk check-init --output-dir ${/\s/.test(checkDir) ? JSON.stringify(checkDir) : checkDir}`);
   console.log("See the whole assurance flow locally, no key or network (not production assurance): npx @intentrax/sdk sandbox");
   return 0;
 }
@@ -1355,6 +1361,8 @@ function verifyProofExportCommand(proofExportPath, options) {
     preapproval = {
       module: pa,
       envelope: options.envelopeModule,
+      caller: options.callerModule,
+      execution: options.executionModule,
       extras,
       exportHadExtras,
       tenantKeyDocuments: options.tenantKeys.map((path) => readDocument(path, "tenant key directory")),
@@ -1484,6 +1492,69 @@ function buildTransparencyReport(proofRecordHash, transparency) {
 // Appends the optional TRANSPARENCY row after the fixed dimensions and
 // re-derives the verdict over every row. No profile requires the row, so it
 // can lower a verdict (FAILED) but never raise one.
+// R2b (SDK 1.14.0): CALLER_AUTHENTICITY (spec 04 §8) when the record seals a
+// caller statement, and EXECUTION_ATTESTED (spec 05 §6) when the export
+// attaches execution statements. Each is added only when its evidence is
+// present, so every other report is unchanged. Both read the same tenant key
+// directory inputs as approval evidence; executor keys operated by Intentrax
+// come from published_key_set/1.2 EXECUTOR_ATTESTATION keys.
+function withR2bDimensions(assessment, { preapproval, record, aepJSON, admissionBinding, opened, keySets }) {
+  if (preapproval === null || admissionBinding === null || !preapproval.caller || !preapproval.execution) return assessment;
+  const directoryInputs = {
+    directories: [...preapproval.extras.directories, ...preapproval.tenantKeyDocuments],
+    pinnedDirectoryHeads: preapproval.pinnedDirectoryHeads,
+    directoryKeys: envelopeKeyResolver(keySets, "TENANT_KEY_DIRECTORY", preapproval.envelope),
+  };
+  let out = assessment;
+  const callerRow = preapproval.caller.assessCallerAuthenticity(record.tenant_id, admissionBinding, directoryInputs);
+  if (callerRow !== null) out = withOptionalDimension(out, callerRow, preapproval.caller.CALLER_LIMITATION_TEXT);
+  const attachments = preapproval.extras.attachments;
+  const statementsAttached = attachments.some((item) => {
+    try {
+      const env = preapproval.envelope.parseEnvelope(typeof item === "string" ? item : JSON.stringify(item));
+      return env.payloadType === preapproval.execution.EXECUTION_STATEMENT_PAYLOAD_TYPE;
+    } catch {
+      return false;
+    }
+  });
+  if (statementsAttached) {
+    let executionId = "";
+    try {
+      executionId = String(JSON.parse(aepJSON).execution_id ?? "");
+    } catch {
+      executionId = "";
+    }
+    const executionRow = preapproval.execution.assessExecutionAttested(
+      { tenantID: record.tenant_id, aepHash: record.aep_hash, executionId, registryEntryId: record.registry_entry_id },
+      admissionBinding,
+      {
+        ...directoryInputs,
+        attachments,
+        executorKeys: envelopeKeyResolver(keySets, "EXECUTOR_ATTESTATION", preapproval.envelope),
+        openings: preapproval.extras.openings,
+        opened,
+      },
+    );
+    out = preapproval.execution.applyExecutionAttested(out, executionRow);
+  }
+  return out;
+}
+
+// withOptionalDimension appends a dimension that is not part of the profile
+// (as transparency is): its limitations are listed and the verdict is derived
+// again, so a FAILED row lowers it.
+function withOptionalDimension(assessment, row, limitationText) {
+  const assessments = [...assessment.assessments, row];
+  const results = Object.fromEntries(assessments.map((a) => [a.dimension, a.result]));
+  const known = new Set(assessment.limitations.map((l) => l.code));
+  return {
+    ...assessment,
+    verdict: deriveAssuranceVerdict(results, assessment.assurance_profile),
+    assessments,
+    limitations: [...assessment.limitations, ...row.limitations.filter((code) => !known.has(code)).map((code) => ({ code, text: limitationText[code] }))],
+  };
+}
+
 function withTransparencyAssessment(assessment, tr, tlogModule) {
   const row = tlogModule.transparencyAssessment(tr);
   const assessments = [...assessment.assessments, row];
@@ -1590,7 +1661,9 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   const assessmentInput = { signerTrust: trust.signer_trust, keySetSupplied: keySets.length > 0, policyBinding: policyBinding.binding, policyReevaluation };
   const legacyAssessment = pa === null
     ? buildLegacyVerificationAssessment(assessmentInput)
-    : pa.buildPreapprovalAssessment({ ...assessmentInput, admissionBinding, approvalEvidence });
+    : withR2bDimensions(pa.buildPreapprovalAssessment({ ...assessmentInput, admissionBinding, approvalEvidence }), {
+      preapproval, record, aepJSON, admissionBinding, opened, keySets,
+    });
   // A FAILED transparency check is never hidden: status names it and the
   // exit code is non-zero, whatever the signer outcome. Neither is bad
   // approval evidence bound by the record (spec 02 §5.2).
@@ -3711,6 +3784,17 @@ Proof export verification:
   APPROVAL_EVIDENCE_INVALID (exit 2). The export's disclosures (arguments,
   commitment openings, policy documents) are re-hashed; a mismatch fails
   closed, and opened facts let the ADMISSION-lane evaluation be re-run.
+  Caller signatures and execution statements (specs 04 and 05, 1.14.0): a
+  record that seals admission_binding.caller_attestation gets a
+  CALLER_AUTHENTICITY row, checked against the same tenant key directory
+  (--tenant-keys, --pin-directory-head or a 1.2 key set). Execution
+  statements attached to the export are checked for EXECUTION_ATTESTED:
+  their signature and key first (a forged attachment can lower the result,
+  never raise it), then the call, the admission window and the outcome.
+  Intentrax-operated executor keys come from EXECUTOR_ATTESTATION keys of a
+  published_key_set/1.2 given with --trusted-keys; tenant-operated ones from
+  the tenant key directory. A statement checked as ATTESTED also removes
+  EXECUTE_RECHECK_NOT_ATTESTED.
   With a FACT_MAP disclosure that hashes to the sealed fact_map_hash, the
   request facts are re-derived from the admitted arguments: equal facts add
   facts_rederived to policy_reevaluation (reason FACTS_REDERIVED), and facts

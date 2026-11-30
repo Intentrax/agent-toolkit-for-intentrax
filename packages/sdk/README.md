@@ -13,7 +13,7 @@ are bundled at `examples/sandbox/`), `verify-pdf-receipt`, `sandbox` (the
 local assurance sandbox below), `scan`, `guard`, `policy`, `approve`,
 `readback` and `mcp`. A free key (admit and record your agent's requests,
 and verify any Intentrax proof) is available by signing in at
-<https://console.intentrax.com/sign-in>. Execution keys, signed proofs and your
+<https://console.intentrax.com/sign-in?return_to=%2Fapp%2Fcustomer%2Fengine-access%3Ftrack%3Dfree>. Execution keys, signed proofs and your
 sandbox base URL are issued after a production review:
 <https://www.intentrax.com/request-architectural-review>.
 
@@ -116,6 +116,18 @@ Public surfaces:
   reference with the sealed tool and arguments hash (`receipt_match`:
   CONSISTENT, INCONSISTENT or WITHHELD; never a verdict). See
   [preapproval/README.md](preapproval/README.md).
+- From 1.14.0, `verify-proof` adds two more dimensions to pre-approval
+  records:
+  - **`CALLER_AUTHENTICITY`** (spec 04) checks the agent's own signature on
+    the admission request against the tenant key directory. See
+    [caller/README.md](caller/README.md).
+  - **`EXECUTION_ATTESTED`** (spec 05) checks execution statements attached
+    to the export. Their signature and key are checked first, so a forged
+    attachment can lower the result but never raise it. See
+    [execution/README.md](execution/README.md).
+
+  A statement checked as `ATTESTED` also removes
+  `EXECUTE_RECHECK_NOT_ATTESTED`.
 
 The published package exports Node-runnable `.js` modules with `.d.ts` type
 declarations and is gated on Node 20 and Node 24.
@@ -259,7 +271,12 @@ production key set is bundled, so you don't need any flags. Pass extra key sets
 4. checks each signer against published key sets: the bundled production set
    (`trust/production-key-set.json`, trust-bearing), the bundled sandbox set
    (`trust/sandbox-key-set.json`, not trust-bearing), and any `--trusted-keys` files.
-   A revocation in any loaded set wins;
+   A revocation in any loaded set wins. Since 1.14.2 the package also ships
+   `trust/production-key-set-1.2.json` (`published_key_set/1.2`). It holds the
+   same AEP_RECORD keys plus the APPROVAL_SERVICE and TENANT_KEY_DIRECTORY keys
+   that signed pre-approval records need. It is opt-in: pass it with
+   `--trusted-keys node_modules/@intentrax/sdk/trust/production-key-set-1.2.json`
+   to re-check sign-in approvals;
 5. checks that at least the key set's `min_trusted_signers` distinct trusted keys
    signed. The production set requires 2. A proof's own quorum isn't enough,
    because a signature can be stripped along with the quorum and roster entries
