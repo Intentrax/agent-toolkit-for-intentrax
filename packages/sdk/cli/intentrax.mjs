@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.14.2";
+const VERSION = "1.15.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -334,6 +334,14 @@ async function main(argv) {
       } catch (error) {
         fail(`this copy of the CLI cannot verify signed pre-approval records (preapproval/, envelope/, caller/ or execution/ is missing): ${stableErrorMessage(error)}`);
       }
+      // 1.15.0: production effect evidence (spec 07 §8). Loaded separately so
+      // a copy of this CLI without effects/ keeps working on every proof that
+      // attaches none; one that does attach effect evidence then fails closed.
+      try {
+        options.effectsModule = await import("../effects/index.mjs");
+      } catch {
+        options.effectsModule = null;
+      }
     }
     // Rendered-output binding (spec 10): outputbinding/ loads only when the
     // proof seals one or --answer-file is given, for the same reason.
@@ -348,7 +356,7 @@ async function main(argv) {
     const signerOK = output.signer_trust === "TRUSTED" || output.signer_trust === "SANDBOX_NON_TRUST_BEARING";
     const exitCode = output.status === "PASS" || output.status === "SANDBOX_NON_TRUST_BEARING"
       ? 0
-      : output.status === "APPROVAL_EVIDENCE_INVALID" ? 2
+      : output.status === "APPROVAL_EVIDENCE_INVALID" || output.status === "EFFECT_EVIDENCE_INVALID" ? 2
         : output.status === "ANSWER_MISMATCH" && signerOK ? ANSWER_MISMATCH_EXIT_CODE : SIGNER_TRUST_EXIT_CODE;
     if (options.json) {
       console.log(JSON.stringify(output, null, 2));
@@ -375,6 +383,10 @@ async function main(argv) {
       }
       if (output.status === "APPROVAL_EVIDENCE_INVALID") {
         console.error(`intentrax: the proof binds approval evidence that does not check out (${output.approval_evidence.filter((check) => check.status === "INVALID").map((check) => check.code).join(",")}); the sealed approval or rejection must not be relied on.`);
+      }
+      if (output.status === "EFFECT_EVIDENCE_INVALID") {
+        const failed = output.verification_assessment.assessments.filter((row) => (row.dimension === "EFFECT_OBSERVED" || row.dimension === "EFFECT_CONFIRMED") && row.result === "FAILED");
+        console.error(`intentrax: the proof attaches effect evidence for this record that does not check out (${[...new Set(failed.flatMap((row) => row.reasons))].join(",")}); the reported effect must not be relied on.`);
       }
       if (output.transparency?.status === "FAILED") {
         console.error(transparencyFailureMessage(output));
@@ -1193,6 +1205,8 @@ function parseVerifyProofOptions(args) {
     answerFile: "",
     quoteFile: "",
     receiptRef: "",
+    effectDefinitions: [],
+    requireEffectRecompute: false,
   };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -1206,6 +1220,10 @@ function parseVerifyProofOptions(args) {
       options.quoteFile = requireValue(args, ++index, arg);
     } else if (arg === "--receipt-ref") {
       options.receiptRef = requireValue(args, ++index, arg);
+    } else if (arg === "--effect-definition") {
+      options.effectDefinitions.push(requireValue(args, ++index, arg));
+    } else if (arg === "--require-effect-recompute") {
+      options.requireEffectRecompute = true;
     } else if (arg === "--tenant-keys") {
       options.tenantKeys.push(requireValue(args, ++index, arg));
     } else if (arg === "--approver-set") {
@@ -1311,6 +1329,7 @@ function readUTF8TextFile(path, label) {
 
 function needsPreapprovalModules(proofExportPath, options) {
   if (options.tenantKeys.length > 0 || options.approverSets.length > 0 || options.pinDirectoryHeads.length > 0 || options.receiptRef !== "") return true;
+  if (options.effectDefinitions.length > 0 || options.requireEffectRecompute) return true;
   const paths = [...(proofExportPath ? [proofExportPath] : []), ...options.trustedKeys];
   for (const path of paths) {
     let text;
@@ -1345,6 +1364,7 @@ function verifyProofExportCommand(proofExportPath, options) {
       fail(`proof export is not strict JSON: ${stableErrorMessage(error)}`);
     }
     const exportHadExtras = isRecord(proofExport) && (Object.hasOwn(proofExport, "attachments") || Object.hasOwn(proofExport, "disclosures"));
+    const rawDisclosures = isRecord(proofExport) ? proofExport.disclosures : undefined;
     let extras;
     try {
       // The unsigned attachments and disclosures come off before the lookup
@@ -1373,6 +1393,20 @@ function verifyProofExportCommand(proofExportPath, options) {
       // Only compared, never copied into the report, so no private-marker
       // check (as in the Go verifier).
       receiptRef: options.receiptRef === "" ? undefined : readReceiptRef(readFileSync(resolve(options.receiptRef), "utf8")),
+      // Production effect evidence (spec 07 §8): the effects module, the
+      // export's effect disclosures, definitions given with
+      // --effect-definition, and --require-effect-recompute.
+      effects: options.effectsModule ?? null,
+      rawDisclosures,
+      effectDefinitionDocuments: options.effectDefinitions.map((path) => {
+        const text = readDocument(path, "effect definition");
+        try {
+          return options.envelopeModule.parseJson(text);
+        } catch (error) {
+          fail(`effect definition ${path} is not strict JSON: ${stableErrorMessage(error)}`);
+        }
+      }),
+      requireEffectRecompute: options.requireEffectRecompute,
     };
   }
   const keySets = loadPublishedKeySets(options.trustedKeys, pa);
@@ -1537,7 +1571,73 @@ function withR2bDimensions(assessment, { preapproval, record, aepJSON, admission
     );
     out = preapproval.execution.applyExecutionAttested(out, executionRow);
   }
-  return out;
+  return withEffectEvidence(out, { preapproval, record, aepJSON, admissionBinding, opened, keySets });
+}
+
+// Production effect evidence (spec 07 §6.2/§8, SDK 1.15.0; the TS twin of the
+// Go offline verifier). Effect-evidence attachments that name the record are
+// checked against EFFECT_VERIFIER keys of the published_key_set/1.2 sets
+// (authenticity first), then recomputed from the disclosed source response,
+// the admitted arguments and the effect definition. They replace the
+// EFFECT_OBSERVED and EFFECT_CONFIRMED rows; a proof without effect evidence
+// reports exactly as before. A copy of the CLI without effects/ fails closed
+// when evidence is attached.
+function withEffectEvidence(assessment, { preapproval, record, aepJSON, admissionBinding, opened, keySets }) {
+  const effects = preapproval.effects;
+  const attachments = preapproval.extras.attachments;
+  if (effects === null) {
+    const attached = attachments.some((item) => (typeof item === "string" ? item : JSON.stringify(item)).includes("intentrax.effect_evidence/0.1"));
+    if (attached) fail("this copy of the CLI cannot verify effect evidence (effects/ is missing); the proof attaches some, so verification fails closed");
+    return assessment;
+  }
+  let executionId = "";
+  try {
+    executionId = String(JSON.parse(aepJSON).execution_id ?? "");
+  } catch {
+    executionId = "";
+  }
+  const disclosed = effects.effectDisclosures(preapproval.rawDisclosures);
+  const check = effects.checkEffectEvidence(
+    { tenantID: record.tenant_id, aepHash: record.aep_hash, executionId, registryEntryId: record.registry_entry_id },
+    admissionBinding,
+    {
+      attachments,
+      opened: opened === null || opened.argumentsHash === "" ? null : { arguments_hash: opened.argumentsHash, server_id: opened.serverId, tool_name: opened.toolName },
+      arguments: preapproval.extras.arguments,
+      sourceResponses: disclosed.sourceResponses,
+      effectDefinitions: [...disclosed.effectDefinitions, ...preapproval.effectDefinitionDocuments],
+      credentialDeclarations: disclosed.credentialDeclarations,
+      openings: preapproval.extras.openings,
+      keys: keySets.length === 0 ? null : effectKeyResolver(keySets, preapproval.envelope),
+      requireRecompute: preapproval.requireEffectRecompute,
+    },
+  );
+  return effects.applyEffectEvidence(assessment, check, effects.EFFECT_LIMITATION_TEXT);
+}
+
+// EFFECT_VERIFIER keys across the key sets (least trusting entry decides, as
+// for every other purpose). A key pinned only for another purpose is handed
+// over with that purpose, so the effects check reports
+// SIGNER_PURPOSE_MISMATCH instead of an unpinned signer (Go parity).
+function effectKeyResolver(keySets, envelope) {
+  const isV12 = (set) => set.schema_version === "intentrax.trust.published_key_set/1.2";
+  const strict = envelopeKeyResolver(keySets, "EFFECT_VERIFIER", envelope);
+  return {
+    resolveKey(keyId, keyVersion) {
+      const hit = strict === null ? undefined : strict.resolveKey(keyId, keyVersion);
+      if (hit !== undefined) return hit;
+      for (const set of keySets) {
+        for (const key of set.keys) {
+          if (key.key_id !== keyId || key.key_version !== keyVersion || key.trust_bearing !== true) continue;
+          const purpose = isV12(set) && typeof key.purpose === "string" && key.purpose !== "" ? key.purpose : "AEP_RECORD";
+          if (purpose !== "EFFECT_VERIFIER") {
+            return envelope.pinnedKeys([{ keyId, keyVersion, publicKeyHex: key.public_key_material, purpose }]).resolveKey(keyId, keyVersion);
+          }
+        }
+      }
+      return undefined;
+    },
+  };
 }
 
 // withOptionalDimension appends a dimension that is not part of the profile
@@ -1669,6 +1769,9 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   // approval evidence bound by the record (spec 02 §5.2).
   const signerStatus = trust.signer_trust === "TRUSTED" ? "PASS" : trust.signer_trust;
   const approvalEvidenceInvalid = approvalEvidence.some((check) => check.status === "INVALID");
+  // Effect evidence that names this record but is not authentic, or that
+  // disagrees with its own recomputation, is FAILED (spec 07 §8): never hidden.
+  const effectEvidenceInvalid = legacyAssessment.assessments.some((row) => (row.dimension === "EFFECT_OBSERVED" || row.dimension === "EFFECT_CONFIRMED") && row.result === "FAILED");
   const policyStatement = policyBinding.binding === null
     ? ""
     : v12
@@ -1684,6 +1787,7 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     // An answer that is not the bound answer (--answer-file) is
     // ANSWER_MISMATCH: exit 1, or 3 when the signers are not trusted either.
     status: approvalEvidenceInvalid ? "APPROVAL_EVIDENCE_INVALID"
+      : effectEvidenceInvalid ? "EFFECT_EVIDENCE_INVALID"
       : tlog !== null && tlog.status === "FAILED" ? "TRANSPARENCY_FAILED"
         : answerChecks !== null && answerChecks.answer_check.status !== "MATCH" ? "ANSWER_MISMATCH"
           : signerStatus,
@@ -3678,7 +3782,7 @@ function printHelp() {
 Usage:
   intentrax init <adapter> [--dry-run] [--force] [--json] [--output-dir <dir>] [--base-url <url>] [--tenant-id <tenant>]
   intentrax check-init --output-dir <dir> [--json]
-  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--json] [--report-out <file>]
+  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--effect-definition <definition.json>] [--require-effect-recompute] [--json] [--report-out <file>]
   intentrax verify-pdf-receipt <receipt.pdf> --pdf-hash <X-Intentrax-PDF-Hash> [--json] [--report-out <file>]
   intentrax sandbox [--scenario confirmed|contradicted] [--check <read-only-check.mjs>] [--dir <dir>] [--json]
   intentrax sandbox verify <bundle.json> [--keys <local-key-set.json>] [--issuer-keys <pinned-external-issuers.json>] [--require-external-issuer <issuer>]... [--json]
@@ -3736,6 +3840,8 @@ Proof export verification:
                                   not cover the record's decided_at
     APPROVAL_EVIDENCE_INVALID  2  the proof binds approval evidence that does
                                   not check out
+    EFFECT_EVIDENCE_INVALID    2  effect evidence attached for this record is not
+                                  authentic or disagrees with its recomputation
     any integrity or signature failure exits 2 (failed closed)
 
   A proof that seals a policy binding (AEP 1.1) also gets policy_reevaluation:
@@ -3795,6 +3901,19 @@ Proof export verification:
   published_key_set/1.2 given with --trusted-keys; tenant-operated ones from
   the tenant key directory. A statement checked as ATTESTED also removes
   EXECUTE_RECHECK_NOT_ATTESTED.
+  Production effect evidence (spec 07, 1.15.0): intentrax.effect_evidence/0.1
+  attachments that name the record are checked against EFFECT_VERIFIER keys
+  of a published_key_set/1.2 given with --trusted-keys (authenticity first),
+  then recomputed from the disclosed source response, the admitted arguments
+  and the effect definition (disclosed, or given with --effect-definition,
+  repeatable), with no connector code. They replace the EFFECT_OBSERVED and
+  EFFECT_CONFIRMED rows: CONFIRMED when recomputed, ATTESTED
+  (EFFECT_ATTESTED_NOT_RECOMPUTED) when an input was withheld, CONTRADICTED on
+  conflicting reads, FAILED (status EFFECT_EVIDENCE_INVALID, exit 2) when the
+  evidence is not authentic or disagrees with its recomputation.
+  --require-effect-recompute turns an attested result into
+  INSUFFICIENT_EVIDENCE. A proof without effect evidence reports exactly as
+  before.
   With a FACT_MAP disclosure that hashes to the sealed fact_map_hash, the
   request facts are re-derived from the admitted arguments: equal facts add
   facts_rederived to policy_reevaluation (reason FACTS_REDERIVED), and facts

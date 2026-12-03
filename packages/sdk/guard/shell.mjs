@@ -638,6 +638,21 @@ function matchTable(table, b, args) {
   return null;
 }
 
+// An Intentrax approver key file (`intentrax approve keygen --out …`, schema
+// intentrax.approver_key/0.1) by its conventional name.
+export const APPROVER_KEY_FILE = /(?:^|[\\/=:'"])[^\\/=:'"]*approver[-_.]?key[^\\/]*\.json$/i;
+// A glob that can expand to one (`~/.intentrax/approver*`), or a search for
+// the key file's private member or schema. Applied in approvals mode only
+// (this repository's own code mentions them).
+export const APPROVER_KEY_HINT = /approver[^\\/\s]*[*?[]|private_seed_hex|intentrax\.approver_key/i;
+
+// `intentrax approve …`, `npx @intentrax/sdk approve …`, `node approve/cli.mjs …`.
+function signsApproval(tokens) {
+  const ws = tokens.map((w) => w.replace(/\\/g, "/"));
+  if (ws.some((w) => /(?:^|\/)approve\/cli\.mjs$/i.test(w))) return true;
+  return ws.includes("approve") && ws.some((w) => /intentrax/i.test(w));
+}
+
 // Classify one simple command (already split). depth guards recursion.
 function classifySimple(segment, ctx, depth) {
   const argv0 = words(segment);
@@ -659,6 +674,15 @@ function classifySimple(segment, ctx, depth) {
   }
   if (/\bguard\b/.test(text) && /\buninstall\b/.test(text) && /intentrax/i.test(text)) {
     best = stricter(best, D("block", "destructive", "guard-self-protection", "uninstalls the Intentrax guard; run `guard uninstall` yourself, outside the agent"));
+  }
+  // Approvals are signed by a person (spec 02 §2.1: human-only approvers),
+  // never by the agent whose call is being approved.
+  if (signsApproval(argv0)) {
+    best = stricter(best, D("block", "access", "approval-signing", "signs an Intentrax approval (`intentrax approve`); approvals are made by a person, outside the agent"));
+  }
+  // The approver's private key: an agent that can read it can sign approvals.
+  if (argv0.some((w) => APPROVER_KEY_FILE.test(w.replace(/^(?:\d*|&)?[<>]+\|?/, "")) || (ctx.approvalsMode && APPROVER_KEY_HINT.test(w)))) {
+    best = stricter(best, D("block", "access", "approver-key-access", "touches an Intentrax approver key file; the agent must never read or change the key that signs approvals"));
   }
 
   // Deleting or moving the folders that hold the guard (.intentrax, .claude).

@@ -18,6 +18,7 @@ const VALUE_FLAGS = new Map([
   ["--registry-name", "registryName"],
   ["--timeout-ms", "timeoutMs"],
   ["--on-drift", "onDrift"],
+  ["--approvals", "approvals"],
 ]);
 const REPEAT_FLAGS = new Map([
   ["--header", "headers"],
@@ -32,11 +33,11 @@ const BOOL_FLAGS = new Map([
 const ALLOWED = {
   pin: new Set(["server", "name", "out", "accept", "registryName", "timeoutMs", "headers", "env", "replace", "json", "command"]),
   check: new Set(["server", "name", "pins", "timeoutMs", "headers", "env", "json", "command"]),
-  proxy: new Set(["server", "name", "pins", "timeoutMs", "headers", "env", "onDrift", "command"]),
+  proxy: new Set(["server", "name", "pins", "timeoutMs", "headers", "env", "onDrift", "approvals", "command"]),
 };
 const FLAG_NAME = {
   server: "--server", name: "--name", out: "--out", pins: "--pins", accept: "--accept", registryName: "--registry-name",
-  timeoutMs: "--timeout-ms", onDrift: "--on-drift", headers: "--header", env: "--env", replace: "--replace", json: "--json",
+  timeoutMs: "--timeout-ms", onDrift: "--on-drift", approvals: "--approvals", headers: "--header", env: "--env", replace: "--replace", json: "--json",
   command: "-- <command>",
 };
 
@@ -50,6 +51,7 @@ export function usage(invokedAs = "intentrax mcp") {
   ${invokedAs} pin   --name <name> --replace                       re-pin everything
   ${invokedAs} check [--pins .intentrax/mcp-pins.json] [--name <name>] [--json]
   ${invokedAs} proxy [--pins .intentrax/mcp-pins.json] [--name <name>] [--on-drift block|warn]
+                     [--approvals .intentrax/guard/approvals.json]
 
 Server options (pin; check/proxy use the pinned server unless given):
   --server <cmd|url>      a command line, or an https:// (or loopback http://) MCP URL
@@ -70,6 +72,11 @@ check exit codes:
 proxy is a stdio MCP proxy for your host's config. --on-drift block (default)
 hides changed and new tools and refuses calls to them (JSON-RPC error -32090);
 warn forwards everything and only logs to stderr.
+
+Approvals mode (when .intentrax/guard/approvals.json exists, or --approvals):
+a tools/call the project marks approval-required runs only with a valid
+signed intentrax.approval/0.1 for that exact call (JSON-RPC error -32091
+otherwise; -32001 when a hosted admission fails the execute-time re-check).
 
 Covers tool definitions only. It does not show that the server's code or behaviour is unchanged.`;
 }
@@ -120,7 +127,7 @@ export function parseMcpArgs(argv) {
 
 function normalize(sub, opts) {
   const out = {};
-  for (const key of ["name", "out", "pins", "registryName"]) if (opts[key] !== undefined) out[key] = opts[key];
+  for (const key of ["name", "out", "pins", "registryName", "approvals"]) if (opts[key] !== undefined) out[key] = opts[key];
   if (opts.timeoutMs !== undefined) {
     const n = Number(opts.timeoutMs);
     if (!/^\d+$/.test(opts.timeoutMs) || !Number.isSafeInteger(n) || n < 1 || n > 600000) {
@@ -201,6 +208,7 @@ export async function mcpMain(argv = [], io = {}) {
       name: opts.name,
       server: opts.server,
       onDrift: opts.onDrift,
+      approvals: opts.approvals,
       timeoutMs: opts.timeoutMs,
       ...(io.input ? { input: io.input } : {}),
       ...(io.output ? { output: io.output } : {}),

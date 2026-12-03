@@ -19,7 +19,7 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { CATEGORIES, classifyAction } from "../scan/classify.mjs";
 import { tokenize } from "../scan/text.mjs";
-import { CLAUDE_SETTINGS, GUARD_PROTECTED, VERDICT_RANK, classifyCommandLine, classifySqlText, isReadOnlySegment, splitCommandLine, stricter, words } from "./shell.mjs";
+import { APPROVER_KEY_FILE, APPROVER_KEY_HINT, CLAUDE_SETTINGS, GUARD_PROTECTED, VERDICT_RANK, classifyCommandLine, classifySqlText, isReadOnlySegment, splitCommandLine, stricter, words } from "./shell.mjs";
 import { COMPILED_DEFAULT } from "./policy.mjs";
 
 export const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
@@ -114,6 +114,9 @@ function classifyPath(toolName, input, projectDir, extraProtected) {
   const forms = [raw.replace(/\\/g, "/"), canon];
   const norm = canon;
   const write = WRITE_TOOLS.has(toolName);
+  if (forms.some((p) => APPROVER_KEY_FILE.test(p))) {
+    return D("block", "access", "approver-key-access", write ? "changes an Intentrax approver key file; the agent must never read or change the key that signs approvals" : "reads an Intentrax approver key file into the agent's context; the agent must never hold the key that signs approvals");
+  }
   if (write && extraProtected?.has(pathKey(canon))) return SELF_PROTECTION;
   if (write && forms.some((p) => GUARD_PROTECTED.some((re) => re.test(p)))) {
     return D("block", "destructive", "guard-self-protection", "changes the Intentrax guard's own files (hook runtime, record, keys, guard rules), the pack policy or the MCP pins; make that change yourself, outside the agent");
@@ -226,7 +229,7 @@ export function shellAskCoverage(command, allowRules = []) {
 //   -> { verdict, category, rule, reason, builtin, packs? }
 // evaluatePacks: optional, from policy.mjs loadPackPolicy(); a throw propagates
 // (the hook then fails closed).
-export function classifyToolCall(call, { policy = COMPILED_DEFAULT, projectDir = null, evaluatePacks = null, packDegraded = null, extraProtected = null } = {}) {
+export function classifyToolCall(call, { policy = COMPILED_DEFAULT, projectDir = null, evaluatePacks = null, packDegraded = null, extraProtected = null, approvalsMode = false } = {}) {
   if (!call || typeof call !== "object") throw new TypeError("tool call must be an object");
   const toolName = call.tool_name;
   if (typeof toolName !== "string" || toolName.length === 0) throw new TypeError("tool_name is required");
@@ -235,12 +238,21 @@ export function classifyToolCall(call, { policy = COMPILED_DEFAULT, projectDir =
   let builtin = null;
   if (SHELL_TOOLS.has(toolName)) {
     if (typeof input.command !== "string") throw new TypeError(`${toolName}: tool_input.command must be a string`);
-    builtin = classifyCommandLine(input.command);
+    builtin = classifyCommandLine(input.command, { approvalsMode });
     if (shellTouchesProtected(input.command, projectDir, extraProtected)) builtin = stricter(builtin, SELF_PROTECTION);
   } else if (WRITE_TOOLS.has(toolName) || READ_TOOLS.has(toolName)) {
     builtin = classifyPath(toolName, input, projectDir, extraProtected);
   } else if (toolName.startsWith("mcp__")) {
     builtin = classifyMcp(toolName, input, policy);
+  }
+  // Any other tool (Grep, Glob, an MCP file server...) whose top-level string
+  // input names an approver key file or searches for its private member.
+  // (Content members such as an edit's new text are not searched: writing
+  // code that mentions the key is not reading it.)
+  if (!SHELL_TOOLS.has(toolName)) {
+    const hit = Object.entries(input).some(([k, v]) => typeof v === "string" && /path|pattern|glob|file|dir|url|query/i.test(k)
+      && (APPROVER_KEY_FILE.test(v.replace(/\\/g, "/")) || (approvalsMode && APPROVER_KEY_HINT.test(v))));
+    if (hit) builtin = stricter(builtin, D("block", "access", "approver-key-access", "names an Intentrax approver key file or its private member; the agent must never read or change the key that signs approvals"));
   }
   builtin = builtin ?? ALLOW;
 

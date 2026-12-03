@@ -14,7 +14,15 @@
 //     definition is not the pinned one is refused with a clear JSON-RPC error.
 //     While a re-check is running, calls wait for it. If the tools cannot be
 //     listed, calls are refused (fail closed);
-//   - onDrift "warn": forwards everything unchanged and only logs.
+//   - onDrift "warn": forwards everything unchanged and only logs;
+//   - approvals mode (when the project has .intentrax/guard/approvals.json,
+//     or --approvals <file>): after the pin check, a tools/call the project
+//     marks approval-required (a policy pack's REQUIRE_APPROVAL ask, or a
+//     `require.rules` match) is forwarded only with a valid signed
+//     `intentrax.approval/0.1` for that exact call (gate/README.md), else
+//     refused with JSON-RPC error -32091; in hosted mode an ADMITTED call that
+//     fails the spec 01 §4.3 re-check is refused with -32001. Every error
+//     refuses. Drift blocking is unchanged.
 //
 // Logs go to stderr only (`errorOutput`), never to the protocol stream.
 // Messages from the host are re-serialized after parsing, so the upstream sees
@@ -30,6 +38,10 @@ import { DEFAULT_PINS_PATH, EXIT_UNCHECKED, EXIT_USAGE, LIMITATION, loadPinnedSe
 import { diffToolManifests, toolDefinitionDigest } from "./tool-manifest.mjs";
 
 export const PROXY_BLOCKED_CODE = -32090;
+// Approvals mode (gate/): a tools/call that needs a signed approval and has
+// no valid one, or whose approvals cannot be checked. Distinct from drift.
+export const PROXY_APPROVAL_CODE = -32091;
+export const APPROVALS_CONFIG_REL = ".intentrax/guard/approvals.json";
 export const ON_DRIFT_MODES = Object.freeze(["block", "warn"]);
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_QUEUED_CALLS = 256;
@@ -58,9 +70,39 @@ function safeDigest(tool) {
   }
 }
 
+// loadProxyApprovals(cwd, path) -> null (approvals mode off) | {gate, config,
+// packs} | {error}. The gate module loads only when a config exists, so a
+// proxy without one never needs it.
+async function loadProxyApprovals(cwd, path) {
+  const { existsSync } = await import("node:fs");
+  const file = resolve(cwd, path ?? APPROVALS_CONFIG_REL);
+  if (!existsSync(file)) return path ? { error: path + " does not exist" } : null;
+  let gate;
+  try {
+    gate = await import("../gate/index.mjs");
+  } catch {
+    return { error: "this SDK has no approvals module (gate/)" };
+  }
+  let config;
+  try {
+    config = gate.loadApprovalsConfig(cwd, { path: file });
+  } catch (error) {
+    return { error: String(error?.message ?? error).slice(0, 300) };
+  }
+  let packs = null;
+  try {
+    const { loadPackPolicy } = await import("../guard/policy.mjs");
+    packs = await loadPackPolicy(cwd);
+  } catch (error) {
+    packs = { degraded: true, reason: String(error?.message ?? error).slice(0, 200) };
+  }
+  return { gate, config, packs };
+}
+
 // startProxy(options) -> { done: Promise<exitCode>, state, close() }
 //   options: { pins?, name?, server?, cwd?, onDrift?, input?, output?,
-//              errorOutput?, env?, timeoutMs?, allowInsecureHttp? }
+//              errorOutput?, env?, timeoutMs?, allowInsecureHttp?,
+//              approvals?, fetchImpl?, now? }
 export async function startProxy(options = {}) {
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
@@ -95,6 +137,8 @@ export async function startProxy(options = {}) {
     log("USAGE " + (options.server === undefined && !pinned ? "--server is required without a pin" : error.message));
     return finished(EXIT_USAGE);
   }
+  const approvals = await loadProxyApprovals(cwd, options.approvals);
+  if (approvals) log(approvals.error ? "APPROVALS UNAVAILABLE " + approvals.error + " [every tools/call is refused until this is fixed]" : "approvals mode on (" + (approvals.config.hosted ? "hosted" : "local") + "): approval-required tools/call need a signed approval");
   const pinnedDigests = new Map((pinned?.entry.tools ?? []).map((tool) => [tool.name, tool.digest]));
   const pinnedDefinitions = pinned?.definitions ?? [];
 
@@ -257,12 +301,12 @@ export async function startProxy(options = {}) {
     }
     const verdict = callVerdict(name);
     if (verdict.allowed) {
-      forward(message);
+      if (await approvalsAllow(message, name)) forward(message);
       return;
     }
     if (onDrift === "warn") {
       log("WARN tools/call " + JSON.stringify(name) + ": " + verdict.text + "; forwarded (warn mode)");
-      forward(message);
+      if (await approvalsAllow(message, name)) forward(message);
       return;
     }
     state.blockedCalls.push(name);
@@ -274,6 +318,48 @@ export async function startProxy(options = {}) {
         "A person can review the change and re-pin it with: intentrax mcp pin --name " + pinName + " --accept " + name,
       { intentrax: { reason: verdict.reason, tool: name, pin: pinName } },
     );
+  }
+
+  // The approvals step. true: forward. false: the host already has the refusal.
+  async function approvalsAllow(message, name) {
+    if (!approvals) return true;
+    const refuseApproval = (code, text, data = {}) => {
+      state.blockedCalls.push(name);
+      log("BLOCKED tools/call " + JSON.stringify(name) + ": " + code + " " + text);
+      hostError(message.id, PROXY_APPROVAL_CODE, "Intentrax proxy refused tools/call " + JSON.stringify(name) + ": " + text, { intentrax: { code, tool: name, pin: pinName, ...data } });
+      return false;
+    };
+    if (approvals.error) return refuseApproval("APPROVALS_UNAVAILABLE", "the approvals config cannot be applied (" + approvals.error + "); refused (fail closed)");
+    const params = isPlainObject(message.params) ? message.params : {};
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) return refuseApproval("ARGUMENTS_NOT_CANONICALISABLE", "params.arguments must be an object");
+    const args = params.arguments ?? {};
+    const toolName = "mcp__" + pinName + "__" + name;
+    try {
+      const { gate, config, packs } = approvals;
+      let packOutcome = null;
+      if (config.requirePacks && packs) {
+        if (packs.degraded) return refuseApproval("APPROVALS_UNAVAILABLE", "the pack policy cannot be applied (" + packs.reason + "); refused (fail closed)");
+        packOutcome = packs.evaluate({ tool_name: toolName, tool_input: args });
+        if (packOutcome.decision === "block") return refuseApproval("POLICY_BLOCKED", String(packOutcome.reason).slice(0, 300));
+      }
+      const requirements = gate.requirementsFor({ config, toolName, toolInput: args, packOutcome, packPolicies: packs?.policies ?? new Map(), projectDir: cwd });
+      if (requirements.length === 0) return true;
+      const res = await gate.gateApprovals({ gate: "mcp-proxy", config, toolName, toolInput: args, target: { server: pinName, tool: name }, requirements, rpcId: message.id, env: options.env ?? process.env, fetchImpl: options.fetchImpl ?? globalThis.fetch, now: options.now ?? Date.now });
+      if (res.outcome === "ALLOW") {
+        log("APPROVED tools/call " + JSON.stringify(name) + ": " + res.message);
+        return true;
+      }
+      if (res.refusal) {
+        // Spec 01 §4.3: the execute-time re-check refusal, exactly.
+        state.blockedCalls.push(name);
+        log("BLOCKED tools/call " + JSON.stringify(name) + ": " + res.code + " (execute-time re-check)");
+        writeHost({ ...res.refusal, id: message.id });
+        return false;
+      }
+      return refuseApproval(res.code, res.message, { ...(res.request ?? {}), ...(res.pending?.commands?.length ? { approve_commands: res.pending.commands } : {}), ...(res.hosted?.approval_request?.approve_url ? { approve_url: res.hosted.approval_request.approve_url } : {}) });
+    } catch (error) {
+      return refuseApproval(error?.code ?? "APPROVALS_UNAVAILABLE", "the approval could not be checked (" + String(error?.message ?? error).slice(0, 200) + "); refused (fail closed)");
+    }
   }
 
   function forward(message) {

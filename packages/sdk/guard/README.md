@@ -10,16 +10,43 @@ call into one of three verdicts:
 
 | Verdict | What Claude Code does | Examples (built-in rules) |
 | --- | --- | --- |
-| **block** | denies the call; Claude sees the reason | `git push --force`, `rm -rf /` or `~` or `.`, `DROP TABLE`, `TRUNCATE`, `DELETE` without `WHERE`, SQL writes to a database that looks like production, `terraform destroy`, `kubectl delete ns`, `mkfs`, `dd of=/dev/…`, fork bombs, changes to the guard's own files (`.intentrax/guard/`: runtime, record, keys, guard rules), the pack policy (`.intentrax/policy.jsonc`) or the MCP pins (`.intentrax/mcp-pins.json`) |
+| **block** | denies the call; Claude sees the reason | `git push --force`, `rm -rf /` or `~` or `.`, `DROP TABLE`, `TRUNCATE`, `DELETE` without `WHERE`, SQL writes to a database that looks like production, `terraform destroy`, `kubectl delete ns`, `mkfs`, `dd of=/dev/…`, fork bombs, changes to the guard's own files (`.intentrax/guard/`: runtime, record, keys, guard rules, approvals config), the pack policy (`.intentrax/policy.jsonc`) or the MCP pins (`.intentrax/mcp-pins.json`), running `intentrax approve` (approvals are signed by a person), touching an approver key file (`*approver*key*.json`), and in approvals mode, an approval-required call without a valid signed approval |
 | **ask** | asks you first | `git push`, `git reset --hard`, recursive deletes, deploys and publishes (`npm publish`, `vercel --prod`, `kubectl apply`, `gh pr merge`), SQL writes, `curl … \| sh`, payment and messaging API calls, reading or writing `.env` and key files, changes to `.claude/settings*.json` or `.mcp.json` (you see the diff), writes outside the project, MCP tools that delete, move money, run shell or SQL, deploy, send messages or change access |
 | **allow** | nothing extra: Claude Code's own permission rules and modes still apply | everything else |
 
 The guard never auto-approves. "allow" means the hook emits no decision, so
 your existing allow and deny rules, and your permission mode, behave as before.
 
-It needs no account and makes no network call. Every decision, including
-allows, is appended to a local hash-chained record that `guard verify`
-re-checks offline.
+It needs no account and makes no network call (except in hosted approvals
+mode, below). Every decision, including allows, is appended to a local
+hash-chained record that `guard verify` re-checks offline.
+
+## Approvals mode (opt-in, from SDK 1.15.0)
+
+With `.intentrax/guard/approvals.json`, a call the project marks
+approval-required runs only with a valid, signed `intentrax.approval/0.1` for
+that exact call. Calls are marked by a policy pack that asks for a
+`REQUIRE_APPROVAL` constraint, or by `require.rules`. Otherwise the call is
+**denied**, and the reason names the requirement and the exact `npx
+@intentrax/sdk approve …` command a person runs outside the agent. The signer
+must be a human approver key trusted through a pinned tenant key directory,
+not revoked or retired now, within `not_after`, and not already used (a
+hash-chained ledger). Rejection wins, blocks stay blocks, and every error
+refuses. The decision, with the approval ids, goes into the local record
+(`decision.approval`), which is still not trust-bearing.
+
+```bash
+npx @intentrax/sdk approve keygen --tenant-id local-acme --principal-id approver:local:alice \
+  --key-id alice-2026 --out ~/.intentrax/approver-key.json --registration-out registration.json
+npx @intentrax/sdk guard approvals init --tenant-id local-acme --registration registration.json
+npx @intentrax/sdk guard approvals status
+```
+
+Hosted mode (`hosted.enabled`) submits the call to the Intentrax engine
+instead. It is refused until the engine admits it (console approval), and the
+ADMITTED arguments are re-checked at execution (spec 01 §4.3). Details, codes
+and limits are in `gate/README.md`. Keep the approver key where the agent
+cannot read it.
 
 ## Run it
 

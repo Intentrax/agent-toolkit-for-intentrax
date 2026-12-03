@@ -70,6 +70,27 @@ A stdio proxy that sits between the host and the server. The server can be a std
 - **With `--on-drift warn`:** it forwards everything and only logs.
 - **Logs go to stderr only.** The protocol stream stays pure JSON-RPC.
 
+### Approvals mode
+
+This applies when the project has `.intentrax/guard/approvals.json`, or you
+pass `--approvals <file>`. See `gate/README.md`.
+
+After the pin check, a `tools/call` the project marks approval-required is
+forwarded only with a valid signed `intentrax.approval/0.1` for that exact
+call. A call is approval-required when a policy pack asks for a
+`REQUIRE_APPROVAL` constraint, or when it matches `require.rules`, with
+tools named `mcp__<pin name>__<tool>` as in Claude Code. The proxy hashes the
+exact `params.arguments` it forwards.
+
+| JSON-RPC error | When |
+| --- | --- |
+| `-32091` | No valid approval: `error.data.intentrax.code` is `APPROVAL_MISSING`, `APPROVAL_INVALID`, `APPROVAL_ALREADY_USED`, `APPROVAL_REJECTED`, `APPROVAL_QUORUM_NOT_MET` or `APPROVAL_PENDING`, with `approve_commands` or `approve_url`. Also `APPROVALS_UNAVAILABLE` (config, trust or ledger cannot be read: every call is refused), `POLICY_BLOCKED` (a pack blocks it) and `ARGUMENTS_NOT_CANONICALISABLE` |
+| `-32001` | Hosted mode: an ADMITTED call failed the execute-time re-check (spec 01 §4.3). The body is the spec's, with `intentrax_code` `ARGUMENTS_MISMATCH` or `TOOL_MISMATCH` |
+
+Drift blocking (`-32090`) is unchanged and comes first. When the guard hook
+and the proxy both gate an MCP call, one approval covers both, and each counts
+it once.
+
 ## Pin file: `.intentrax/mcp-pins.json` (`intentrax.mcp.pin/0.1`, unsigned)
 
 ```json

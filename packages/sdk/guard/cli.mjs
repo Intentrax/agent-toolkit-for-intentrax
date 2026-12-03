@@ -7,6 +7,8 @@
 //   intentrax guard verify      [--dir <dir>] [--json]
 //   intentrax guard explain     --command '<shell command>' | --tool <name> [--input '<json>']
 //   intentrax guard uninstall   [--dir <dir>] [--local] [--purge] [--dry-run]
+//   intentrax guard approvals init   --tenant-id <id> --registration <file> [...]
+//   intentrax guard approvals status [--dir <dir>] [--json]
 //
 // Exit codes: 0 ok; 2 verify found a broken chain, or the install or
 // self-test failed; 1 usage.
@@ -15,7 +17,7 @@
 // the same thing.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GUARD_DIR_REL, HOOK_MARKER, InstallError, MCP_ORIGINALS_REL, PINS_REL, RUNTIME_DIR_REL, checkRuntime, install, isProxiedEntry, settingsHasGuard, uninstall, wireMcp } from "./install.mjs";
@@ -45,6 +47,9 @@ export function usage(invokedAs = "intentrax guard") {
   ${invokedAs} explain     --command '<shell command>' [--dir <dir>]
   ${invokedAs} explain     --tool <name> [--input '<json tool_input>'] [--dir <dir>]
   ${invokedAs} uninstall   [--dir <dir>] [--local] [--purge] [--dry-run]
+  ${invokedAs} approvals init   --tenant-id <id> --registration <registration.json> [--registration ...]
+                              [--may-approve <constraint_id>@<policy_id> ...] [--min-approvals <n>] [--dir <dir>] [--json]
+  ${invokedAs} approvals status [--dir <dir>] [--json]
 
 claude-code installs a Claude Code PreToolUse hook (matcher "*") in
 .claude/settings.json (--local: .claude/settings.local.json). Other settings
@@ -71,10 +76,20 @@ tighten anything and relax a built-in "ask"; nothing relaxes a built-in "block".
 to list its tools) and routes it through \`intentrax mcp proxy --on-drift
 block\`, which refuses changed or new tools.
 
+Approvals mode (opt-in, ${GUARD_DIR_REL}/approvals.json): a call the project
+marks approval-required (a policy pack that asks for a REQUIRE_APPROVAL
+constraint, or a require.rules match) runs only with a valid signed
+intentrax.approval/0.1 for that exact call: a human approver key trusted
+through a pinned tenant key directory, not revoked or retired, within
+not_after, not already used. Otherwise it is denied with the
+\`intentrax approve\` command to run. \`approvals init\` sets it up locally from
+\`intentrax approve keygen\` registrations (see gate/README.md).
+
 Exit codes: 0 ok, 2 broken chain or failed install/self-test, 1 usage.`;
 }
 
-const VALUE = new Set(["--dir", "--command", "--tool", "--input"]);
+const VALUE = new Set(["--dir", "--command", "--tool", "--input", "--tenant-id", "--min-approvals"]);
+const REPEAT = new Set(["--registration", "--may-approve"]);
 const BOOL = new Set(["--local", "--mcp", "--dry-run", "--json", "--purge", "--no-self-test", "--help", "-h"]);
 const ALLOWED = {
   "claude-code": new Set(["--dir", "--local", "--mcp", "--dry-run", "--json", "--no-self-test"]),
@@ -82,12 +97,19 @@ const ALLOWED = {
   verify: new Set(["--dir", "--json"]),
   explain: new Set(["--dir", "--command", "--tool", "--input", "--json"]),
   uninstall: new Set(["--dir", "--local", "--purge", "--dry-run", "--json"]),
+  "approvals init": new Set(["--dir", "--tenant-id", "--registration", "--may-approve", "--min-approvals", "--json"]),
+  "approvals status": new Set(["--dir", "--json"]),
 };
 
 export function parseGuardArgs(argv) {
-  const [sub, ...rest] = argv;
+  let [sub, ...rest] = argv;
   if (sub === undefined || sub === "--help" || sub === "-h" || sub === "help") return { sub: "help", opts: {} };
-  if (!Object.hasOwn(ALLOWED, sub)) throw new UsageError(`unknown subcommand ${JSON.stringify(sub)} (expected claude-code, status, verify, explain or uninstall)`);
+  if (sub === "approvals") {
+    const action = rest.shift();
+    if (action !== "init" && action !== "status") throw new UsageError("guard approvals needs init or status");
+    sub = `approvals ${action}`;
+  }
+  if (!Object.hasOwn(ALLOWED, sub)) throw new UsageError(`unknown subcommand ${JSON.stringify(sub)} (expected claude-code, status, verify, explain, uninstall or approvals)`);
   const opts = {};
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
@@ -95,6 +117,10 @@ export function parseGuardArgs(argv) {
     if (VALUE.has(a)) {
       if (rest[i + 1] === undefined) throw new UsageError(`${a} needs a value`);
       opts[a.slice(2)] = rest[i + 1];
+      i += 1;
+    } else if (REPEAT.has(a)) {
+      if (rest[i + 1] === undefined) throw new UsageError(`${a} needs a value`);
+      (opts[a.slice(2)] ??= []).push(rest[i + 1]);
       i += 1;
     } else if (BOOL.has(a)) opts[a.slice(2)] = true;
     else throw new UsageError(`unknown option ${a}`);
@@ -230,6 +256,7 @@ export async function statusReport(projectDir) {
     chain: { status: verify.status, problems: verify.problems },
     last: last && { seq: last.seq, recorded_at: last.recorded_at, tool_name: last.tool_name, verdict: last.decision?.verdict, rule: last.decision?.rule },
     mcp: { proxied_servers: mcpProxied, pins: existsSync(join(projectDir, PINS_REL)) ? PINS_REL : null, originals: existsSync(join(projectDir, MCP_ORIGINALS_REL)) },
+    approvals: await approvalsStatus(projectDir),
     trust_bearing: false,
     note: NOT_TRUST_BEARING,
     upgrade: UPGRADE_LINE,
@@ -257,6 +284,10 @@ async function cmdStatus(projectDir, opts, io) {
   ];
   if (s.last) out.push(`  last:     #${s.last.seq} ${s.last.recorded_at} ${s.last.tool_name} ${s.last.verdict} (${s.last.rule})`);
   if (s.mcp.proxied_servers) out.push(`  mcp:      ${s.mcp.proxied_servers} server(s) behind intentrax mcp proxy (pins ${s.mcp.pins ?? "missing"})`);
+  if (s.approvals.mode !== "off") {
+    const a = s.approvals;
+    out.push(`  approvals: ${a.mode === "unavailable" ? `UNAVAILABLE (${a.problem}); shell, write and MCP calls are refused` : `${a.mode}, ledger ${a.ledger.status}${a.trust_problem ? `, TRUST PROBLEM: ${a.trust_problem}` : ""} (guard approvals status)`}`);
+  }
   out.push("", s.upgrade, "");
   io.out(out.join("\n"));
   return EXIT.OK;
@@ -297,6 +328,108 @@ async function cmdExplain(projectDir, opts, io) {
   return EXIT.OK;
 }
 
+// Approvals mode lives in gate/, loaded only for these commands so the rest
+// of the CLI never needs it.
+async function cmdApprovalsInit(projectDir, opts, io) {
+  if (!opts["tenant-id"]) throw new UsageError("approvals init needs --tenant-id");
+  if (!opts.registration?.length) throw new UsageError("approvals init needs --registration <file> (from `intentrax approve keygen --registration-out`)");
+  const { defaultMayApprove, initApprovals } = await import("../gate/init.mjs");
+  const minApprovals = opts["min-approvals"] === undefined ? 1 : Number(opts["min-approvals"]);
+  if (!Number.isSafeInteger(minApprovals) || minApprovals < 1) throw new UsageError("--min-approvals must be a whole number >= 1");
+  let registrations;
+  try {
+    registrations = opts.registration.map((p) => readFileSync(resolve(io.cwd, p), "utf8"));
+  } catch (e) {
+    throw new UsageError(`cannot read a --registration file (${e.code ?? e.message})`);
+  }
+  let r;
+  try {
+    const may = opts["may-approve"]?.length
+      ? opts["may-approve"].map((m) => {
+        const at = m.lastIndexOf("@");
+        if (at <= 0 || at === m.length - 1) throw new UsageError(`--may-approve ${JSON.stringify(m)} must be <constraint_id>@<policy_id>`);
+        return { constraint_id: m.slice(0, at), policy_id: m.slice(at + 1) };
+      })
+      : await defaultMayApprove(projectDir);
+    r = initApprovals(projectDir, { tenantId: opts["tenant-id"], registrations, mayApprove: may, minApprovals });
+  } catch (e) {
+    if (e instanceof UsageError) throw e;
+    io.err(`intentrax guard approvals init: ${e.message}\n`);
+    return EXIT.FAILED;
+  }
+  if (opts.json) io.out(JSON.stringify({ schema: "intentrax.guard.approvals_init/v1", ...r }, null, 2) + "\n");
+  else {
+    io.out([
+      "intentrax guard: approvals mode set up (local)",
+      ...r.lines.map((l) => "  " + l),
+      "",
+      "Approval-required calls are now denied until a person approves the exact call with",
+      `  npx @intentrax/sdk approve … --directory ${r.directory} --approver-set ${r.approverSet} --out ${GUARD_DIR_REL}/approvals/inbox/<name>.json`,
+      "(the deny message gives the whole command). Keep the approver key where the agent cannot read it.",
+      `Mark calls approval-required with policy packs that ask (.intentrax/policy.jsonc) or require.rules in ${r.config}.`,
+      "",
+    ].join("\n"));
+  }
+  return EXIT.OK;
+}
+
+export async function approvalsStatus(projectDir) {
+  if (!existsSync(join(projectDir, GUARD_DIR_REL, "approvals.json"))) return { mode: "off" };
+  let gate;
+  try {
+    gate = await import("../gate/index.mjs");
+  } catch {
+    return { mode: "unavailable", problem: "this SDK has no approvals module (gate/)" };
+  }
+  let config;
+  try {
+    config = gate.loadApprovalsConfig(projectDir);
+  } catch (e) {
+    return { mode: "unavailable", problem: e.message };
+  }
+  const out = { mode: config.hosted ? "hosted" : "local", tenant_id: config.tenantId, rules: config.rules.length, require_packs: config.requirePacks };
+  try {
+    const trust = gate.loadTrust(config);
+    out.directory_head = trust.head;
+    out.approver_set_hash = trust.snapshot.approverSetHash;
+  } catch (e) {
+    out.trust_problem = e.message;
+  }
+  try {
+    out.ledger = { status: "VALID", consumed: gate.readLedger(config.ledger).entries.length };
+  } catch (e) {
+    out.ledger = { status: "BROKEN", problem: e.message };
+  }
+  const count = (dir) => {
+    try {
+      return readdirSync(dir).length;
+    } catch {
+      return 0;
+    }
+  };
+  out.inbox = count(config.inbox);
+  out.pending = count(config.pending);
+  return out;
+}
+
+async function cmdApprovalsStatus(projectDir, opts, io) {
+  const s = await approvalsStatus(projectDir);
+  if (opts.json) io.out(JSON.stringify({ schema: "intentrax.guard.approvals_status/v1", ...s }, null, 2) + "\n");
+  else if (s.mode === "off") io.out(`approvals mode: off (no ${GUARD_DIR_REL}/approvals.json)\n`);
+  else if (s.mode === "unavailable") io.out(`approvals mode: UNAVAILABLE (${s.problem}); every shell, write and MCP call is refused until this is fixed\n`);
+  else {
+    io.out([
+      `approvals mode: ${s.mode} (tenant ${s.tenant_id}; ${s.rules} require rule(s)${s.require_packs ? ", pack approvals" : ""})`,
+      `  trust:   ${s.trust_problem ? `PROBLEM: ${s.trust_problem}` : `directory head ${s.directory_head}, approver set ${s.approver_set_hash}`}`,
+      `  ledger:  ${s.ledger.status}${s.ledger.problem ? ` (${s.ledger.problem})` : `, ${s.ledger.consumed} approval(s) used`}`,
+      `  inbox:   ${s.inbox} file(s); pending requests: ${s.pending}`,
+      "  Local state, not trust-bearing.",
+      "",
+    ].join("\n"));
+  }
+  return s.mode === "unavailable" || s.trust_problem || s.ledger?.status === "BROKEN" ? EXIT.FAILED : EXIT.OK;
+}
+
 export async function guardMain(argv = [], io = {}) {
   const out = io.out ?? ((s) => process.stdout.write(s));
   const err = io.err ?? ((s) => process.stderr.write(s));
@@ -324,6 +457,10 @@ export async function guardMain(argv = [], io = {}) {
         return cmdVerify(projectDir, opts, { out, err });
       case "explain":
         return await cmdExplain(projectDir, opts, { out, err });
+      case "approvals init":
+        return await cmdApprovalsInit(projectDir, opts, { out, err, cwd: io.cwd ?? process.cwd() });
+      case "approvals status":
+        return await cmdApprovalsStatus(projectDir, opts, { out, err });
       case "uninstall": {
         const r = uninstall(projectDir, { local: Boolean(opts.local), purge: Boolean(opts.purge), dryRun: Boolean(opts["dry-run"]) });
         if (opts.json) out(JSON.stringify({ schema: "intentrax.guard.uninstall/v1", actions: r.lines }, null, 2) + "\n");

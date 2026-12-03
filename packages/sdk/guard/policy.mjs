@@ -173,7 +173,7 @@ export function loadGuardPolicy(projectDir) {
 }
 
 // loadPackPolicy(projectDir, { importPacks })
-//   -> { evaluate, degraded, reason, source, packs, protectedPaths, warnings } | null
+//   -> { evaluate, policies, degraded, reason, source, packs, protectedPaths, warnings } | null
 //
 // Policy packs are evaluated by the policy-packs module itself (no
 // re-implementation here). The module ships with the SDK and is copied into
@@ -212,8 +212,16 @@ export async function loadPackPolicy(projectDir, { importPacks = () => import(".
   }
   try {
     const loaded = mod.loadPolicyFile(path);
+    // pack_hash -> the policy an approval names (approvals mode, gate/).
+    const policies = new Map();
+    for (const e of loaded.entries ?? []) {
+      const id = e.compiled?.policy_id ?? e.pack?.policy?.policy_id;
+      const version = e.compiled?.policy_version ?? e.pack?.policy?.policy_version;
+      if (typeof e.pack_hash === "string" && typeof id === "string" && typeof version === "string") policies.set(e.pack_hash, { policy_id: id, policy_version: version });
+    }
     return {
       evaluate: (call) => mod.evaluateToolCall(loaded, call),
+      policies,
       degraded: false,
       reason: null,
       source: PACK_POLICY_PATH,

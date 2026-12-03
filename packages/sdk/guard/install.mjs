@@ -54,8 +54,28 @@ export const RUNTIME_FILES = Object.freeze([
 // (index.js) holds the C2 policy VM the packs compile to.
 export const PACK_RUNTIME_ENTRY = "policy-packs/index.mjs";
 
+// Approvals mode (gate/, .intentrax/guard/approvals.json) is copied too when
+// this SDK ships it, with the envelope, approve and preapproval modules it
+// checks signatures and the directory with. Optional like the packs: without
+// it, a project that has an approvals config fails closed.
+export const GATE_RUNTIME_ENTRY = "gate/index.mjs";
+export const GATE_RUNTIME_FILES = Object.freeze([
+  "approve/approve.mjs",
+  "envelope/index.mjs",
+  "envelope/jcs.mjs",
+  "gate/approvals.mjs",
+  "gate/hosted.mjs",
+  "gate/index.mjs",
+  "gate/ledger.mjs",
+  "gate/recheck.mjs",
+  "preapproval/approvals.mjs",
+  "preapproval/directory.mjs",
+  "preapproval/policy-binding.mjs",
+]);
+
 export function runtimeFiles() {
   const files = [...RUNTIME_FILES];
+  if (existsSync(join(SDK_ROOT, GATE_RUNTIME_ENTRY))) files.push(...GATE_RUNTIME_FILES);
   if (existsSync(join(SDK_ROOT, PACK_RUNTIME_ENTRY))) {
     files.push("index.js", PACK_RUNTIME_ENTRY);
     const packsDir = join(SDK_ROOT, "policy-packs", "packs");
@@ -75,6 +95,11 @@ export const GITIGNORE = [
   "keys/",
   "local-key-set.json",
   "mcp-originals.json",
+  "# approvals mode: the consumed-approval ledger, approvals and pending requests stay local",
+  "approvals-consumed.jsonl",
+  "approvals-consumed.head.json",
+  "approvals/inbox/",
+  "approvals/pending/",
   "",
 ].join("\n");
 

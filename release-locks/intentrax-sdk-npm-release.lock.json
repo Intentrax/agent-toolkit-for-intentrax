@@ -1,10 +1,10 @@
 {
   "$schema": "intentrax://schemas/verification/typescript-sdk/npm-release-lock",
   "release_id": "typescript-sdk-npm-release-001",
-  "release_version": "@intentrax/sdk/1.14.2",
+  "release_version": "@intentrax/sdk/1.15.0",
   "sdk_contract_version": "intentrax-public-sdk-contract/1.0",
   "package_name": "@intentrax/sdk",
-  "package_version": "1.14.2",
+  "package_version": "1.15.0",
   "canonicalization_version": "json-stable-indent/1.0",
   "hash_algorithm": "SHA-256",
   "generator_version": "intentrax-typescript-sdk-release-gen/1.0",
@@ -27,15 +27,15 @@
     "dry_run_only_reason": "source tree stores deterministic npm release evidence only; registry publish and signing must run as controlled release operations outside pull request CI"
   },
   "npm_pack": {
-    "id": "@intentrax/sdk@1.14.2",
+    "id": "@intentrax/sdk@1.15.0",
     "name": "@intentrax/sdk",
-    "version": "1.14.2",
-    "size": 450960,
-    "unpackedSize": 1756860,
-    "shasum": "c348fee5b16e84214d3df0488fde915d25a0d5fc",
-    "integrity": "sha512-3KhWzx3ikecKCxJPAF+GpxLNZSie+o7Xhu9y0+vURq+zQsyAOT1XB2oN3Au+4rSadEvea3SAtj2df1SAQZL2dw==",
-    "tarball_sha256": "5179cbcdc7ed0008472f2fc8a1853c434e4b2bdc02f59cbe45911ca0d0648e1e",
-    "filename": "intentrax-sdk-1.14.2.tgz",
+    "version": "1.15.0",
+    "size": 503319,
+    "unpackedSize": 1942369,
+    "shasum": "c7cea06ab3d6e9141785ce3fa2df811a3d66c129",
+    "integrity": "sha512-tYMj5Ffgxs8uGxXI0Am/8GRviASnKSDYlOOnBRlSGLIGkLJFqPzWbYoHI/oHQhYycjEsvTTSR8fo52lMQvmKTA==",
+    "tarball_sha256": "7b7875423ed0830222bb6c41d7155270e2bfee051e3abb4f9b8ed63fda82223c",
+    "filename": "intentrax-sdk-1.15.0.tgz",
     "files": [
       {
         "path": "LICENSE",
@@ -44,7 +44,7 @@
       },
       {
         "path": "README.md",
-        "size": 26899,
+        "size": 28216,
         "mode": 420
       },
       {
@@ -74,7 +74,17 @@
       },
       {
         "path": "cli/intentrax.mjs",
-        "size": 200637,
+        "size": 207796,
+        "mode": 420
+      },
+      {
+        "path": "effects/README.md",
+        "size": 5157,
+        "mode": 420
+      },
+      {
+        "path": "effects/index.mjs",
+        "size": 47978,
         "mode": 420
       },
       {
@@ -178,33 +188,68 @@
         "mode": 420
       },
       {
+        "path": "gate/README.md",
+        "size": 13653,
+        "mode": 420
+      },
+      {
+        "path": "gate/approvals.mjs",
+        "size": 43322,
+        "mode": 420
+      },
+      {
+        "path": "gate/hosted.mjs",
+        "size": 7775,
+        "mode": 420
+      },
+      {
+        "path": "gate/index.mjs",
+        "size": 11570,
+        "mode": 420
+      },
+      {
+        "path": "gate/init.mjs",
+        "size": 9740,
+        "mode": 420
+      },
+      {
+        "path": "gate/ledger.mjs",
+        "size": 7377,
+        "mode": 420
+      },
+      {
+        "path": "gate/recheck.mjs",
+        "size": 2723,
+        "mode": 420
+      },
+      {
         "path": "guard/README.md",
-        "size": 13564,
+        "size": 15318,
         "mode": 420
       },
       {
         "path": "guard/classify.mjs",
-        "size": 17239,
+        "size": 18441,
         "mode": 420
       },
       {
         "path": "guard/cli.mjs",
-        "size": 17522,
+        "size": 24560,
         "mode": 420
       },
       {
         "path": "guard/hook.mjs",
-        "size": 6895,
+        "size": 14146,
         "mode": 420
       },
       {
         "path": "guard/install.mjs",
-        "size": 22641,
+        "size": 23611,
         "mode": 420
       },
       {
         "path": "guard/policy.mjs",
-        "size": 10755,
+        "size": 11261,
         "mode": 420
       },
       {
@@ -214,7 +259,7 @@
       },
       {
         "path": "guard/shell.mjs",
-        "size": 44888,
+        "size": 46491,
         "mode": 420
       },
       {
@@ -254,7 +299,7 @@
       },
       {
         "path": "mcp/README.md",
-        "size": 6579,
+        "size": 7923,
         "mode": 420
       },
       {
@@ -274,7 +319,7 @@
       },
       {
         "path": "mcp/cli.mjs",
-        "size": 9274,
+        "size": 9758,
         "mode": 420
       },
       {
@@ -314,7 +359,7 @@
       },
       {
         "path": "mcp/proxy.mjs",
-        "size": 17422,
+        "size": 22798,
         "mode": 420
       },
       {
@@ -354,7 +399,7 @@
       },
       {
         "path": "package.json",
-        "size": 2591,
+        "size": 2801,
         "mode": 420
       },
       {
@@ -743,7 +788,7 @@
         "mode": 420
       }
     ],
-    "entryCount": 141,
+    "entryCount": 150,
     "bundled": []
   },
   "artifacts": [
@@ -768,7 +813,7 @@
     {
       "path": "sdk/adoption/pb-a5-003-006-beta-acceptance.v1.json",
       "role": "adoption_acceptance_lock",
-      "sha256": "8b408e73d8072a8b254b321ffa892b3829957c4d9d5bb971cd96fd50bcbb76fc",
+      "sha256": "a9a9e99ba0fbfa2191f5f69dab16c240a27c7e270282b60d18f8be6fe8fc441b",
       "bytes": 14791
     },
     {
@@ -822,20 +867,20 @@
     {
       "path": "sdk/typescript/README.md",
       "role": "npm_package_documentation",
-      "sha256": "7f8c2c9719601d81c61a820024674fc3619d2213fdd93539bc6b7fb679f0dd6c",
-      "bytes": 26899
+      "sha256": "d9e628b2839d57c3e781e95a3176b39e30801e0b8ff593b9b2743f75d9c85bb8",
+      "bytes": 28216
     },
     {
       "path": "sdk/typescript/cli/intentrax.mjs",
       "role": "npm_package_cli",
-      "sha256": "4b752b8cc8a6138da31102f1a43fac9e24c48801fe76d9161cd1bf1e1efcc583",
-      "bytes": 200637
+      "sha256": "352c969e71c625b584b81394ef2c421e95eb7417f5ecfeb56d8347d25488ac39",
+      "bytes": 207796
     },
     {
       "path": "sdk/typescript/conformance.test.mjs",
       "role": "npm_package_conformance_tests",
-      "sha256": "a7259cacd814cc66e7121c98b38ffbb3e1260181e79d139b4ab2a1cb2cca75a4",
-      "bytes": 133264
+      "sha256": "2a8863f8c911861f8b112779431920c2b31d1dc95f173744fff0aa61044ff807",
+      "bytes": 134017
     },
     {
       "path": "sdk/typescript/examples/adapters/claude-code.md",
@@ -930,14 +975,14 @@
     {
       "path": "sdk/typescript/package-lock.json",
       "role": "npm_install_lock",
-      "sha256": "bfa5bef82e7d95077b4197092468eec9a5bc2f9e48a66a418e89f7c450a21e18",
+      "sha256": "1e8a2325ae9273a3ac03cf199417358ecad867255ebe07ecdf730d7d22b379db",
       "bytes": 340
     },
     {
       "path": "sdk/typescript/package.json",
       "role": "npm_package_manifest",
-      "sha256": "1416275c375b64629bf5eb51c25516866bbeff11e3a4fd6f0f3ab18e215e5d8a",
-      "bytes": 2591
+      "sha256": "401468e42ab4fb6c9b5e75483d251a971f26e0c2ec93dd6f680b2d90a54831a5",
+      "bytes": 2801
     },
     {
       "path": "verification/external_verifiers/pb_a5_003_006_beta_acceptance.py",
@@ -946,5 +991,5 @@
       "bytes": 10208
     }
   ],
-  "release_hash": "c77e9cc5777483f70f456ecb25b51ec96868d97c45b994a34011a95666557705"
+  "release_hash": "20995663034a8fd5824de3f0e42de37eab3d49af83628d0c9629d894352762c1"
 }

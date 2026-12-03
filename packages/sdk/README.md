@@ -128,6 +128,24 @@ Public surfaces:
 
   A statement checked as `ATTESTED` also removes
   `EXECUTE_RECHECK_NOT_ATTESTED`.
+- From 1.15.0, `verify-proof` checks **production effect evidence** (spec 07):
+  `intentrax.effect_evidence/0.1` attachments that name the record are checked
+  against `EFFECT_VERIFIER` keys of a `published_key_set/1.2` you give with
+  `--trusted-keys` (authenticity first), then recomputed from the disclosed
+  source response, the admitted arguments and the effect definition
+  (disclosed, or given with `--effect-definition`), with no connector code.
+  They replace the `EFFECT_OBSERVED` and `EFFECT_CONFIRMED` rows. Evidence
+  that is not authentic or disagrees with its recomputation is
+  `EFFECT_EVIDENCE_INVALID` (exit 2). `--require-effect-recompute` refuses
+  attested results. A proof without effect evidence reports exactly as
+  before. Production records do not carry effect evidence yet. See
+  [effects/README.md](effects/README.md) and `@intentrax/sdk/effects`.
+- From 1.15.0, **approvals mode** (opt-in) is wired into `intentrax guard`
+  and `intentrax mcp proxy`: with `.intentrax/guard/approvals.json`, a call
+  marked approval-required runs only when an approval envelope, signed by one
+  of your registered human approvers, covers that exact call and folder
+  (`intentrax guard approvals init|status`). Local and not trust-bearing. See [gate/README.md](gate/README.md) and
+  `@intentrax/sdk/gate`.
 
 The published package exports Node-runnable `.js` modules with `.d.ts` type
 declarations and is gated on Node 20 and Node 24.
