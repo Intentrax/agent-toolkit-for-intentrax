@@ -475,6 +475,46 @@ export function buildProofInclusionEnvelope(request) {
   };
 }
 
+export function validateProofTransparencyRequest(request) {
+  const invalid = [];
+  if (request === null || typeof request !== "object" || Array.isArray(request)) {
+    return ["proof_transparency_request"];
+  }
+  if (!isSafeProofID(request.proof_id)) {
+    invalid.push("proof_id");
+  }
+  return [...new Set(invalid)].sort();
+}
+
+// The transparency-log inclusion bundle route (R7 rollout step 4): 200 with an
+// intentrax.tlog.inclusion-bundle/v0 body to save as <proof>.tlog.json, or 202
+// with an explicit PENDING state while no signed checkpoint covers the record.
+export function buildProofTransparencyEnvelope(request) {
+  const invalidFields = validateProofTransparencyRequest(request);
+  if (invalidFields.length > 0) {
+    return {
+      status: "FAIL",
+      error: {
+        error_code: SDK_INPUT_ERROR_CODE,
+        error_type: "public_sdk_input_error",
+        message: "Proof transparency request is missing or malformed.",
+        invalid_fields: invalidFields,
+        retriable: false,
+      },
+    };
+  }
+  return {
+    status: "PASS",
+    output: {
+      schema_version: "intentrax.public_sdk.proof_transparency/1.0",
+      endpoint: `${PROOF_EXPORT_ENDPOINT_PREFIX}/${request.proof_id}/transparency`,
+      request: {
+        proof_id: request.proof_id,
+      },
+    },
+  };
+}
+
 export function validateVerifierHandoffRequest(request) {
   const invalid = [];
   if (request === null || typeof request !== "object" || Array.isArray(request)) {

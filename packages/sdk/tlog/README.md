@@ -70,6 +70,25 @@ The report gains a `transparency` block and a `TRANSPARENCY` assessment row. The
 
 Without `--tlog-trust`, the report and exit code are exactly as before.
 
+### The production log (1.17.0)
+
+`--tlog-trust production` selects the bundled trust document of the Intentrax
+log (`PRODUCTION_TRUST_DOCUMENT`): origin `log.intentrax.com/v1`, checkpoint key
+`log.intentrax.com/v1+5cdc6dc2+AZQshLhxWWVNrYfrKOhWwJUAYiwjenXucnj07QJTwIz9`, no
+witnesses yet (a valid bundle reports `VERIFIED_UNWITNESSED`) and a 60 s
+maximum integration delay. It is the same document as
+`https://log.intentrax.com/v1/trust.json`. Fetch a proof's bundle with
+`getProofTransparencyHttp` (`@intentrax/sdk/http`; `GET
+/v1/proofs/{proof_id}/transparency`), save a 200 body as `<proof>.tlog.json`,
+and check it:
+
+```sh
+npx @intentrax/sdk verify-proof proof.json --tlog-trust production --tlog-bundle proof.tlog.json
+```
+
+A 202 answer means no signed checkpoint covers the record yet (`PENDING`); it
+says nothing about whether the record is or will be logged.
+
 ## What inclusion does and does not show
 
 **It shows:**

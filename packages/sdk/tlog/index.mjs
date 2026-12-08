@@ -20,6 +20,16 @@ import { createHash, createPublicKey, verify as verifySignature } from "node:cry
 export const INCLUSION_BUNDLE_FORMAT_V0 = "intentrax.tlog.inclusion-bundle/v0";
 export const TRUST_DOCUMENT_SCHEMA_V0 = "intentrax.trust.transparency_log/0";
 
+// The pinned trust document of the Intentrax production transparency log
+// (owner decision 8, 2026-11-29): origin log.intentrax.com/v1, the checkpoint
+// key generated on the production host, no witnesses yet (quorum 0: results
+// are VERIFIED_UNWITNESSED) and a 60 s maximum integration delay. The same
+// bytes as docs/verifier/transparency-log-trust-v1.json, the Go verifier's
+// embedded copy and https://log.intentrax.com/v1/trust.json. Selected with
+// verify-proof --tlog-trust production.
+export const PRODUCTION_TRUST_DOCUMENT_NAME = "production";
+export const PRODUCTION_TRUST_DOCUMENT = '{"schema_version":"intentrax.trust.transparency_log/0","origin":"log.intentrax.com/v1","log_key":"log.intentrax.com/v1+5cdc6dc2+AZQshLhxWWVNrYfrKOhWwJUAYiwjenXucnj07QJTwIz9","witnesses":[],"witness_quorum":0,"max_integration_delay_seconds":60}';
+
 export const SIG_TYPE_ED25519 = 0x01;
 export const SIG_TYPE_COSIGNATURE_V1 = 0x04;
 

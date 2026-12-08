@@ -9,6 +9,7 @@ import {
   buildIntentExecuteEnvelope,
   buildProofExportEnvelope,
   buildProofInclusionEnvelope,
+  buildProofTransparencyEnvelope,
   buildProofReadEnvelope,
   buildProofReplayEnvelope,
   buildReceiptVerificationEnvelope,
@@ -424,6 +425,79 @@ export async function getProofInclusionHttp(request, transport, options) {
     };
   }
   const httpRequest = buildProofInclusionHttpRequest(request, options);
+  if (httpRequest.status !== "PASS") {
+    return httpRequest;
+  }
+  const response = await transport(httpRequest.output);
+  return {
+    status: "PASS",
+    output: {
+      request: httpRequest.output,
+      response,
+    },
+  };
+}
+
+export function buildProofTransparencyHttpRequest(request, options) {
+  const invalidOptions = [];
+  if (!options || typeof options.base_url !== "string" || options.base_url.length === 0) {
+    invalidOptions.push("base_url");
+  }
+  if (!options || typeof options.api_key !== "string" || options.api_key.length === 0) {
+    invalidOptions.push("api_key");
+  }
+  if (invalidOptions.length > 0) {
+    return {
+      status: "FAIL",
+      error: {
+        error_code: SDK_INPUT_ERROR_CODE,
+        error_type: "public_sdk_input_error",
+        message: "Proof transparency HTTP options are missing or malformed.",
+        invalid_fields: invalidOptions.sort(),
+        retriable: false,
+      },
+    };
+  }
+  const envelope = buildProofTransparencyEnvelope(request);
+  if (envelope.status !== "PASS") {
+    return envelope;
+  }
+  const baseUrl = options.base_url.replace(/\/+$/, "");
+  return {
+    status: "PASS",
+    output: {
+      method: "GET",
+      url: baseUrl + envelope.output.endpoint,
+      headers: {
+        accept: "application/json",
+        "X-Intentrax-Api-Key": options.api_key,
+        "intentrax-api-version": API_VERSION,
+        "intentrax-sdk-version": SDK_VERSION,
+      },
+      body: "",
+      envelope: envelope.output,
+    },
+  };
+}
+
+// Fetches the transparency-log inclusion bundle for a proof. The response is
+// returned as the transport gives it: a 200 body is the bundle (save it next
+// to the export as <proof>.tlog.json and check it with verify-proof
+// --tlog-trust production --tlog-bundle), a 202 body is PENDING.
+export async function getProofTransparencyHttp(request, transport, options) {
+  if (typeof transport !== "function") {
+    return {
+      status: "FAIL",
+      error: {
+        error_code: SDK_INPUT_ERROR_CODE,
+        error_type: "public_sdk_input_error",
+        message: "HTTP transport function is required.",
+        invalid_fields: ["transport"],
+        retriable: false,
+      },
+    };
+  }
+  const httpRequest = buildProofTransparencyHttpRequest(request, options);
   if (httpRequest.status !== "PASS") {
     return httpRequest;
   }

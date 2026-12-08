@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.15.0";
+const VERSION = "1.17.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -343,9 +343,22 @@ async function main(argv) {
         options.effectsModule = null;
       }
     }
+    // Assurance levels (spec 09 §4, SDK 1.16.0): assurance/ loads only when
+    // the proof seals an assurance_target or --profile is given, for the same
+    // reason. A copy without it fails closed on a record that seals a target.
+    if (options.profile !== "" || proofSealsAepMember(subject, "assurance_target")) {
+      try {
+        options.assuranceModule = await import("../assurance/index.mjs");
+      } catch (error) {
+        fail(`this copy of the CLI cannot check assurance levels (assurance/ is missing): ${stableErrorMessage(error)}`);
+      }
+      if (options.profile !== "" && !options.assuranceModule.PROFILE_ORDER.includes(options.profile)) {
+        fail(`--profile ${JSON.stringify(options.profile)} is not an assurance profile (${options.assuranceModule.PROFILE_ORDER.join(", ")})`);
+      }
+    }
     // Rendered-output binding (spec 10): outputbinding/ loads only when the
     // proof seals one or --answer-file is given, for the same reason.
-    if (options.answerFile !== "" || proofSealsOutputBinding(subject)) {
+    if (options.answerFile !== "" || proofSealsAepMember(subject, "output_binding")) {
       try {
         options.outputBindingModule = await import("../outputbinding/index.mjs");
       } catch (error) {
@@ -370,6 +383,10 @@ async function main(argv) {
         console.log(`receipt: ${output.receipt_match.status}${output.receipt_match.mismatches ? ` ${output.receipt_match.mismatches.join(",")}` : ""}`);
       }
       console.log(assessmentTable(output.verification_assessment));
+      // Schema 0.2 only (a target or --profile): a level is stated only with
+      // VERIFIED_FOR_SCOPE; otherwise the line says which target was not met.
+      const statement = options.assuranceModule ? options.assuranceModule.assuranceStatement(output.verification_assessment) : "";
+      if (statement !== "") console.log(`assurance level: ${statement}`);
       if (output.output_binding) {
         console.log(`output binding: ${output.output_binding.binding_source} content_hash=${output.output_binding.content_hash}`);
         console.log(`  ${output.output_binding_statement}`);
@@ -1207,11 +1224,14 @@ function parseVerifyProofOptions(args) {
     receiptRef: "",
     effectDefinitions: [],
     requireEffectRecompute: false,
+    profile: "",
   };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--json") {
       options.json = true;
+    } else if (arg === "--profile") {
+      options.profile = requireValue(args, ++index, arg);
     } else if (arg === "--report-out") {
       options.reportOut = requireValue(args, ++index, arg);
     } else if (arg === "--answer-file") {
@@ -1287,12 +1307,12 @@ const PREAPPROVAL_MARKERS = Object.freeze([
   "intentrax.trust.published_key_set/1.2",
 ]);
 
-// Whether the proof's signed AEP seals aep.output_binding. Decided from the
-// parsed export and AEP, so a JSON escape such as "\u006futput_binding" cannot
-// hide the binding; the raw-text check is a fallback for an export that does
-// not parse here (the command reports it). A missing file is reported by the
-// command itself.
-function proofSealsOutputBinding(path) {
+// Whether the proof's signed AEP seals the top-level member (aep.output_binding,
+// aep.assurance_target). Decided from the parsed export and AEP, so a JSON
+// escape such as "\u006futput_binding" cannot hide it; the raw-text check
+// is a fallback for an export that does not parse here (the command reports
+// it). A missing file is reported by the command itself.
+function proofSealsAepMember(path, member) {
   if (!path) return false;
   let text;
   try {
@@ -1305,12 +1325,12 @@ function proofSealsOutputBinding(path) {
     const canonical = isRecord(proofExport) && isRecord(proofExport.proof_record) ? proofExport.proof_record.canonical_aep_json : undefined;
     if (typeof canonical === "string") {
       const aep = JSON.parse(canonical);
-      if (isRecord(aep) && Object.hasOwn(aep, "output_binding")) return true;
+      if (isRecord(aep) && Object.hasOwn(aep, member)) return true;
     }
   } catch {
     // not parseable here: fall back to the text
   }
-  return text.includes("output_binding");
+  return text.includes(member);
 }
 
 function readUTF8TextFile(path, label) {
@@ -1419,7 +1439,8 @@ function verifyProofExportCommand(proofExportPath, options) {
       answer: options.answerFile === "" ? null : readUTF8TextFile(options.answerFile, "answer"),
       quote: options.quoteFile === "" ? null : readUTF8TextFile(options.quoteFile, "quote"),
     };
-  const report = buildLocalProofVerificationReport(proofExport, resolvedProofExportPath, resolve(options.reportOut), keySets, policyDocuments, transparency, preapproval, outputBindingInputs);
+  const assuranceInputs = options.assuranceModule === undefined ? null : { module: options.assuranceModule, relyingPartyProfile: options.profile };
+  const report = buildLocalProofVerificationReport(proofExport, resolvedProofExportPath, resolve(options.reportOut), keySets, policyDocuments, transparency, preapproval, outputBindingInputs, assuranceInputs);
   const reportData = JSON.stringify(report, null, 2) + "\n";
   mkdirSync(dirname(resolve(options.reportOut)), { recursive: true });
   writeFileSync(resolve(options.reportOut), reportData, { mode: 0o600 });
@@ -1504,7 +1525,11 @@ function loadTransparencyInputs(options) {
   if (options.tlogTrust === "") {
     return null;
   }
-  const trustDocument = readFileSync(resolve(options.tlogTrust), "utf8");
+  // "production" selects the pinned production trust document bundled in
+  // tlog/; a file literally named production is ./production.
+  const trustDocument = options.tlogTrust === options.tlogModule.PRODUCTION_TRUST_DOCUMENT_NAME
+    ? options.tlogModule.PRODUCTION_TRUST_DOCUMENT
+    : readFileSync(resolve(options.tlogTrust), "utf8");
   if (containsForbiddenPrivateMarker(trustDocument)) {
     fail("transparency-log trust document contains private material marker");
   }
@@ -1667,6 +1692,14 @@ function withTransparencyAssessment(assessment, tr, tlogModule) {
   };
 }
 
+// The last step of the assessment (spec 09 §4): the selected profile, the L2
+// caller rule and schema 0.2, after every row (transparency included) is in.
+// Without the assurance module (no target, no --profile) it is unchanged.
+function withAssuranceSelection(assessment, assuranceInputs, target) {
+  if (assuranceInputs === null) return assessment;
+  return assuranceInputs.module.applyAssuranceSelection(assessment, { target, relyingPartyProfile: assuranceInputs.relyingPartyProfile, schemaV02: true });
+}
+
 function transparencySuffix(report) {
   return report.transparency ? ` transparency=${report.transparency.status}` : "";
 }
@@ -1676,7 +1709,7 @@ function transparencyFailureMessage(report) {
   return `intentrax: the transparency-log inclusion bundle did not verify against the pinned trust document (${codes}); this proof is NOT shown to be in the log and the bundle must not be relied on.`;
 }
 
-function buildLocalProofVerificationReport(proofExport, proofExportPath, reportPath, keySets, policyDocuments = [], transparency = null, preapproval = null, outputBindingInputs = null) {
+function buildLocalProofVerificationReport(proofExport, proofExportPath, reportPath, keySets, policyDocuments = [], transparency = null, preapproval = null, outputBindingInputs = null, assuranceInputs = null) {
   const invalid = validateProofLookupExport(proofExport);
   if (invalid.length > 0) {
     fail(`proof export verification failed closed: ${invalid.join(",")}`);
@@ -1702,6 +1735,15 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   const answerChecks = ob === null || outputBindingInputs.answer === null
     ? null
     : ob.checkAnswerAndQuote(outputBinding.binding, outputBindingInputs.answer, outputBindingInputs.quote);
+  // An assurance target sealed in the signed AEP (aep.assurance_target,
+  // spec 09 §3.1) must be well formed, L1–L3 and the AEP's last member, or
+  // verification fails closed. It is the minimum profile the record is
+  // assessed under; --profile can raise it, never lower it.
+  const am = assuranceInputs === null ? null : assuranceInputs.module;
+  const assuranceTarget = am === null ? { target: null, invalid: [] } : am.sealedAssuranceTarget(record.canonical_aep_json);
+  if (assuranceTarget.invalid.length > 0) {
+    fail(`proof export verification failed closed: ${assuranceTarget.invalid.join(",")}`);
+  }
   // The signed AEP bytes are verified above; a policy binding sealed in them
   // (aep.policy_binding, AEP 1.1 policy-binding profile) must be well formed
   // and is reported as sealed. Absence is never a failure.
@@ -1840,6 +1882,9 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     // Intentrax. answer_check / quote_check only with --answer-file /
     // --quote-file.
     ...(outputBinding.binding === null ? {} : { output_binding: outputBinding.binding, output_binding_statement: ob.outputBindingStatement(outputBinding.binding) }),
+    // The record's signed assurance target (spec 09 §3.1; same member as the
+    // Go verifier), present only when the AEP seals one.
+    ...(assuranceTarget.target === null ? {} : { assurance_target: assuranceTarget.target }),
     ...(answerChecks === null ? {} : { answer_check: answerChecks.answer_check }),
     ...(answerChecks === null || answerChecks.quote_check === null ? {} : { quote_check: answerChecks.quote_check }),
     // --receipt-ref: CONSISTENT, INCONSISTENT (with the fields that differ)
@@ -1868,7 +1913,12 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     // profile, per-dimension results, verdict by the fixed rule,
     // machine-readable limitations). status, signer_trust and the exit code
     // are unchanged. Covered by report_hash.
-    verification_assessment: tlog === null ? legacyAssessment : withTransparencyAssessment(legacyAssessment, tlog, transparency.tlog),
+    // Assessed under the selected profile (spec 09 §4): the record's
+    // assurance_target or --profile, whichever is stronger. With either the
+    // assessment is schema intentrax.verification.assessment/0.2 (with
+    // assurance_level, target_level and profile_source); without both it is
+    // exactly as before.
+    verification_assessment: withAssuranceSelection(tlog === null ? legacyAssessment : withTransparencyAssessment(legacyAssessment, tlog, transparency.tlog), assuranceInputs, assuranceTarget.target),
     // Present only with --tlog-trust: transparency-log inclusion of this
     // record (VERIFIED, VERIFIED_UNWITNESSED, NOT_PRESENT or FAILED).
     ...(tlog === null ? {} : { transparency: tlog }),
@@ -3782,7 +3832,7 @@ function printHelp() {
 Usage:
   intentrax init <adapter> [--dry-run] [--force] [--json] [--output-dir <dir>] [--base-url <url>] [--tenant-id <tenant>]
   intentrax check-init --output-dir <dir> [--json]
-  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--effect-definition <definition.json>] [--require-effect-recompute] [--json] [--report-out <file>]
+  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--effect-definition <definition.json>] [--require-effect-recompute] [--profile <assurance-profile>] [--json] [--report-out <file>]
   intentrax verify-pdf-receipt <receipt.pdf> --pdf-hash <X-Intentrax-PDF-Hash> [--json] [--report-out <file>]
   intentrax sandbox [--scenario confirmed|contradicted] [--check <read-only-check.mjs>] [--dir <dir>] [--json]
   intentrax sandbox verify <bundle.json> [--keys <local-key-set.json>] [--issuer-keys <pinned-external-issuers.json>] [--require-external-issuer <issuer>]... [--json]
@@ -3865,10 +3915,28 @@ Proof export verification:
   COMPLETENESS_NOT_ESTABLISHED are always listed. The exit code does not
   depend on the assessment.
 
+  Assurance levels (spec 09, 1.16.0): a record that seals an assurance_target
+  (L1 DECISION_RECORD, L2 AUTHORIZED_AND_ATTESTED, L3 EFFECT_CONFIRMED) is
+  assessed under that profile at least; --profile <assurance-profile> lets
+  you ask for more (LEGACY_DECISION_RECORD, DECISION_RECORD,
+  AUTHORIZED_AND_ATTESTED, EFFECT_CONFIRMED or CAUSAL_CHAIN), never less. An
+  L2 or L3 target also needs a VERIFIED CALLER_AUTHENTICITY, or the verdict
+  is capped at INSUFFICIENT_EVIDENCE (CALLER_NOT_AUTHENTICATED_FOR_TARGET).
+  With a target or --profile the assessment is schema
+  intentrax.verification.assessment/0.2 (assurance_level, target_level,
+  profile_source), the report adds assurance_target, and an "assurance
+  level:" line states a level only with VERIFIED_FOR_SCOPE (otherwise, for
+  example, "Target L2, not met: INSUFFICIENT_EVIDENCE (...)"). A malformed or
+  L4 target fails closed (exit 2). The exit code is unchanged; without a
+  target or --profile the report is exactly as before.
+
   Transparency-log inclusion is opt-in: --tlog-trust pins a transparency-log
   trust document (intentrax.trust.transparency_log/0: log key, witness keys,
-  quorum; none is bundled while no log is published) and --tlog-bundle gives
-  this proof's inclusion bundle (intentrax.tlog.inclusion-bundle/v0). The
+  quorum): a file, or "production" for the bundled document of the Intentrax
+  log (log.intentrax.com/v1, unwitnessed until rollout step 5). --tlog-bundle
+  gives this proof's inclusion bundle (intentrax.tlog.inclusion-bundle/v0),
+  the body of GET /v1/proofs/{proof_id}/transparency saved as
+  <proof>.tlog.json. The
   report then carries a transparency block and a TRANSPARENCY row: VERIFIED,
   VERIFIED_UNWITNESSED, NOT_PRESENT (no bundle: the record is not shown to be
   logged; nothing else changes) or FAILED (status TRANSPARENCY_FAILED,

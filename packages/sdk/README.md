@@ -146,6 +146,19 @@ Public surfaces:
   of your registered human approvers, covers that exact call and folder
   (`intentrax guard approvals init|status`). Local and not trust-bearing. See [gate/README.md](gate/README.md) and
   `@intentrax/sdk/gate`.
+- From 1.16.0, `verify-proof` reads a record's signed **assurance target**
+  (spec 09; `aep.assurance_target`: L1 `DECISION_RECORD`, L2
+  `AUTHORIZED_AND_ATTESTED`, L3 `EFFECT_CONFIRMED`) and assesses the record
+  under that profile at least. `--profile <assurance-profile>` lets a relying
+  party ask for more, never less. A target of L2 or above also needs a
+  `VERIFIED` `CALLER_AUTHENTICITY`, or the verdict is capped at
+  `INSUFFICIENT_EVIDENCE` (`CALLER_NOT_AUTHENTICATED_FOR_TARGET`). With a
+  target or `--profile`, the assessment is schema
+  `intentrax.verification.assessment/0.2` and an `assurance level:` line
+  states a level only with `VERIFIED_FOR_SCOPE`. A malformed or `L4` target
+  fails closed. The exit code is unchanged, and a record without a target
+  (every record issued today) reports exactly as before unless you pass
+  `--profile`. See [assurance/README.md](assurance/README.md).
 
 The published package exports Node-runnable `.js` modules with `.d.ts` type
 declarations and is gated on Node 20 and Node 24.

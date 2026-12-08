@@ -2,6 +2,8 @@
 
 export declare const INCLUSION_BUNDLE_FORMAT_V0: "intentrax.tlog.inclusion-bundle/v0";
 export declare const TRUST_DOCUMENT_SCHEMA_V0: "intentrax.trust.transparency_log/0";
+export declare const PRODUCTION_TRUST_DOCUMENT_NAME: "production";
+export declare const PRODUCTION_TRUST_DOCUMENT: string;
 export declare const SIG_TYPE_ED25519: 1;
 export declare const SIG_TYPE_COSIGNATURE_V1: 4;
 

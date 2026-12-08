@@ -199,6 +199,20 @@ export declare function buildProofReplayEnvelope(request: ProofReplayRequest): {
   status: "FAIL";
   error: SDKError;
 };
+export declare function validateProofTransparencyRequest(request: unknown): string[];
+export declare function buildProofTransparencyEnvelope(request: ProofInclusionRequest): {
+  status: "PASS";
+  output: {
+    schema_version: "intentrax.public_sdk.proof_transparency/1.0";
+    endpoint: string;
+    request: {
+      proof_id: string;
+    };
+  };
+} | {
+  status: "FAIL";
+  error: SDKError;
+};
 export declare function validateProofInclusionRequest(request: unknown): string[];
 export declare function buildProofInclusionEnvelope(request: ProofInclusionRequest): {
   status: "PASS";

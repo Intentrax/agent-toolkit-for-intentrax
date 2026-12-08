@@ -123,6 +123,20 @@ export type ProofInclusionHttpRequest = {
   };
 };
 
+export type ProofTransparencyHttpRequest = {
+  method: "GET";
+  url: string;
+  headers: Record<string, string>;
+  body: "";
+  envelope: {
+    schema_version: "intentrax.public_sdk.proof_transparency/1.0";
+    endpoint: string;
+    request: {
+      proof_id: string;
+    };
+  };
+};
+
 export type VerifierHandoffHttpRequest = {
   method: "GET";
   url: string;
@@ -218,6 +232,17 @@ export type ProofInclusionHttpResult = {
   status: "PASS";
   output: {
     request: ProofInclusionHttpRequest;
+    response: unknown;
+  };
+} | {
+  status: "FAIL";
+  error: SDKError;
+};
+
+export type ProofTransparencyHttpResult = {
+  status: "PASS";
+  output: {
+    request: ProofTransparencyHttpRequest;
     response: unknown;
   };
 } | {
@@ -337,6 +362,23 @@ export declare function getProofInclusionHttp(
   transport: (request: ProofInclusionHttpRequest) => Promise<unknown> | unknown,
   options: { base_url: string; api_key: string }
 ): Promise<ProofInclusionHttpResult>;
+
+export declare function buildProofTransparencyHttpRequest(
+  request: ProofInclusionRequest,
+  options: { base_url: string; api_key: string }
+): {
+  status: "PASS";
+  output: ProofTransparencyHttpRequest;
+} | {
+  status: "FAIL";
+  error: SDKError;
+};
+
+export declare function getProofTransparencyHttp(
+  request: ProofInclusionRequest,
+  transport: (request: ProofTransparencyHttpRequest) => Promise<unknown> | unknown,
+  options: { base_url: string; api_key: string }
+): Promise<ProofTransparencyHttpResult>;
 
 export declare function buildVerifierHandoffHttpRequest(
   request: VerifierHandoffRequest,
