@@ -150,7 +150,9 @@ function validProviderEvent(e) {
 //   inputs:
 //     attachments: export attachments (raw JSON or parsed envelopes)
 //     executorKeys: KeyResolver for INTENTRAX-operated executor keys
-//       (EXECUTOR_ATTESTATION in published_key_set/1.2), or null
+//       (EXECUTOR_ATTESTATION in published_key_set/1.2; a key pinned for
+//       another purpose resolves with that purpose, so it is
+//       SIGNER_PURPOSE_MISMATCH), or null
 //     directories, pinnedDirectoryHeads, directoryKeys: the tenant key
 //       directory, for TENANT-operated executor keys
 //     openings: commitment openings {commitment, opening} (COMMITTED mode)
@@ -247,6 +249,14 @@ export function assessExecutionAttested(record, admission, inputs = {}) {
   const latest = [...R].sort((a, b) => (a.decoded.attested < b.decoded.attested ? -1 : a.decoded.attested > b.decoded.attested ? 1 : byHash(a, b))).at(-1);
   const limitations = ["RESULT_IS_TOOL_RESPONSE_NOT_EFFECT", ...(latest.decoded.operator === "TENANT" ? ["EXECUTOR_OPERATED_BY_TENANT"] : [])];
   return attestedRow("ATTESTED", `EXECUTION_REFUSED_BY_EXECUTOR:${latest.decoded.payload.outcome.refusal_reason}`, limitations);
+}
+
+// bindsExecutionStatements: whether any attachment is an execution statement
+// naming this record (or a malformed one that does). A verifier replaces the
+// EXECUTION_ATTESTED row only then, so an export whose statements all name
+// other records keeps today's row (Go CheckExecutionAttested).
+export function bindsExecutionStatements(record, attachments) {
+  return boundStatements(record, attachments ?? []).length > 0;
 }
 
 function row(result, provenance, reasons, limitations, extra = {}) {

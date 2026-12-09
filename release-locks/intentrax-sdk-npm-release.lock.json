@@ -1,10 +1,10 @@
 {
   "$schema": "intentrax://schemas/verification/typescript-sdk/npm-release-lock",
   "release_id": "typescript-sdk-npm-release-001",
-  "release_version": "@intentrax/sdk/1.17.0",
+  "release_version": "@intentrax/sdk/1.21.0",
   "sdk_contract_version": "intentrax-public-sdk-contract/1.0",
   "package_name": "@intentrax/sdk",
-  "package_version": "1.17.0",
+  "package_version": "1.21.0",
   "canonicalization_version": "json-stable-indent/1.0",
   "hash_algorithm": "SHA-256",
   "generator_version": "intentrax-typescript-sdk-release-gen/1.0",
@@ -27,15 +27,15 @@
     "dry_run_only_reason": "source tree stores deterministic npm release evidence only; registry publish and signing must run as controlled release operations outside pull request CI"
   },
   "npm_pack": {
-    "id": "@intentrax/sdk@1.17.0",
+    "id": "@intentrax/sdk@1.21.0",
     "name": "@intentrax/sdk",
-    "version": "1.17.0",
-    "size": 511017,
-    "unpackedSize": 1974421,
-    "shasum": "b480b1075fb1af20c1cad0bb9242bce08f115959",
-    "integrity": "sha512-TU7zY+Xogi+tXl1XWTEdCk9MVZtJbOvYAZHFTxUCssEbwttxJeaR5QeCa/FEnhJ37pRFb/plSDCNt0NIylfGdg==",
-    "tarball_sha256": "3a6b73c50d5b2e47b33ac869b1d3f534878a0e260a31a677b1ed051b8ee0b1d1",
-    "filename": "intentrax-sdk-1.17.0.tgz",
+    "version": "1.21.0",
+    "size": 550477,
+    "unpackedSize": 2117893,
+    "shasum": "6dacf319beaaa028e22e2d4cc62ffff9d0355554",
+    "integrity": "sha512-vafJQ858AfGDvn7ZMN5bi4+QRx4hj7Sg9VCfEi4TnslFyJc+bDwFgazL2eZetonUaKtkS53dsLX8lN58MRINLQ==",
+    "tarball_sha256": "7ef790544f0bd0f8960a20ca00dc61b958e7d2ea2b17be1a93a5dcfd1d524b49",
+    "filename": "intentrax-sdk-1.21.0.tgz",
     "files": [
       {
         "path": "LICENSE",
@@ -44,7 +44,7 @@
       },
       {
         "path": "README.md",
-        "size": 29123,
+        "size": 31962,
         "mode": 420
       },
       {
@@ -74,7 +74,7 @@
       },
       {
         "path": "caller/README.md",
-        "size": 2650,
+        "size": 2728,
         "mode": 420
       },
       {
@@ -84,7 +84,27 @@
       },
       {
         "path": "cli/intentrax.mjs",
-        "size": 212532,
+        "size": 243424,
+        "mode": 420
+      },
+      {
+        "path": "completeness/README.md",
+        "size": 9427,
+        "mode": 420
+      },
+      {
+        "path": "completeness/index.mjs",
+        "size": 11799,
+        "mode": 420
+      },
+      {
+        "path": "completeness/reconciliation.mjs",
+        "size": 25716,
+        "mode": 420
+      },
+      {
+        "path": "completeness/sequence.mjs",
+        "size": 13661,
         "mode": 420
       },
       {
@@ -189,12 +209,12 @@
       },
       {
         "path": "execution/README.md",
-        "size": 3334,
+        "size": 3718,
         "mode": 420
       },
       {
         "path": "execution/index.mjs",
-        "size": 25937,
+        "size": 26477,
         "mode": 420
       },
       {
@@ -409,7 +429,7 @@
       },
       {
         "path": "package.json",
-        "size": 2851,
+        "size": 2951,
         "mode": 420
       },
       {
@@ -628,6 +648,26 @@
         "mode": 420
       },
       {
+        "path": "replay/README.md",
+        "size": 7068,
+        "mode": 420
+      },
+      {
+        "path": "replay/decision.mjs",
+        "size": 28021,
+        "mode": 420
+      },
+      {
+        "path": "replay/execution.mjs",
+        "size": 12656,
+        "mode": 420
+      },
+      {
+        "path": "replay/index.mjs",
+        "size": 291,
+        "mode": 420
+      },
+      {
         "path": "sandbox/README.md",
         "size": 13886,
         "mode": 420
@@ -798,14 +838,14 @@
         "mode": 420
       }
     ],
-    "entryCount": 152,
+    "entryCount": 160,
     "bundled": []
   },
   "artifacts": [
     {
       "path": ".github/workflows/public-sdk-conformance-gates.yml",
       "role": "ci_gate",
-      "sha256": "3f833739b1658172920f494c3fb6dd2ac573a58abfdf2f02c3bb23fdee234495",
+      "sha256": "9fb71e80a7db0a59ef92e01eb43e30be65ac9f90087f9de5aaa4ab0fe8783913",
       "bytes": 10061
     },
     {
@@ -823,7 +863,7 @@
     {
       "path": "sdk/adoption/pb-a5-003-006-beta-acceptance.v1.json",
       "role": "adoption_acceptance_lock",
-      "sha256": "d201f4cadb86548ef2af46461318de9a38c010ec84208309e587f475b685aef0",
+      "sha256": "e9db7560787a6a6a4e8f22fc5b5622643d7c1383626e266bb59035f3f990698a",
       "bytes": 14791
     },
     {
@@ -877,20 +917,20 @@
     {
       "path": "sdk/typescript/README.md",
       "role": "npm_package_documentation",
-      "sha256": "3f680ed31178b823366fd64a4d336a8403493a448087a04ad30577c20c54c110",
-      "bytes": 29123
+      "sha256": "ad7e48cf275e651e70e20b54c027c4072cc2ec5966384ee5686f238c3ace1a68",
+      "bytes": 31962
     },
     {
       "path": "sdk/typescript/cli/intentrax.mjs",
       "role": "npm_package_cli",
-      "sha256": "4b12a4b4a249fca2bb3e27ee25e4a98cdbd4640da018a77e61d307b3d1891bbf",
-      "bytes": 212532
+      "sha256": "136ffd2200fab2c0a1c9930bf52f7480b66ccb7eafb5a5321a226963a54edf48",
+      "bytes": 243424
     },
     {
       "path": "sdk/typescript/conformance.test.mjs",
       "role": "npm_package_conformance_tests",
-      "sha256": "2a999715500ae99c65a643dbda1121d6c0a6243cb904a373e0b33829bb878ab4",
-      "bytes": 136545
+      "sha256": "e738d150bf1c03419a1ad2ca27df8237d1d6572dba079a874a1fb655fe05e89b",
+      "bytes": 138521
     },
     {
       "path": "sdk/typescript/examples/adapters/claude-code.md",
@@ -985,14 +1025,14 @@
     {
       "path": "sdk/typescript/package-lock.json",
       "role": "npm_install_lock",
-      "sha256": "9fb30ebe9e6a4592d31756ee8ae33a040a6393488e770f1e9f8cab4a552d9514",
+      "sha256": "5f220080b3c1e405e3c7b6d0cf798bfa01f26c458e5d7b095ebf2230a6f428d6",
       "bytes": 340
     },
     {
       "path": "sdk/typescript/package.json",
       "role": "npm_package_manifest",
-      "sha256": "66b68c82b924c3f6e7f8454dd5710c51bd1764ada9a09c68544038fc1d870d93",
-      "bytes": 2851
+      "sha256": "0ba22d918f0ea5214ae2680013a0ebd8fc952c0cd6e44a3ec4404a1f2c7bc028",
+      "bytes": 2951
     },
     {
       "path": "verification/external_verifiers/pb_a5_003_006_beta_acceptance.py",
@@ -1001,5 +1041,5 @@
       "bytes": 10208
     }
   ],
-  "release_hash": "5b75d9c842dbbae56a8be47935f250ec1e062e64689f67215db8ad1a06e91937"
+  "release_hash": "58d231ad1bb5e3c3bb7795a37d417f0caffb1e500dd2cb5d264fcbeb557b9074"
 }

@@ -128,6 +128,31 @@ Public surfaces:
 
   A statement checked as `ATTESTED` also removes
   `EXECUTE_RECHECK_NOT_ATTESTED`.
+
+  From 1.18.0 both rows match the Go offline verifier row for row (rows,
+  reasons, limitations and verdict; shared file
+  `docs/architecture/specs/vectors/r2b-verify-proof-parity.json`). Only
+  execution statements that name the record replace the row. An Intentrax
+  executor key pinned only for another purpose is `SIGNER_PURPOSE_MISMATCH`.
+  `--caller-audience <url>` accepts a caller statement audience besides the
+  production one, for example a sandbox. A `FAILED` caller signature is
+  status `CALLER_AUTHENTICITY_FAILED`, and a `FAILED` execution statement is
+  `EXECUTION_EVIDENCE_INVALID`. Both exit 2.
+
+- `verify-proof` re-derives the admission decision (1.20.0, spec 06 §5;
+  part of milestone R2b, which is not complete). For an
+  admission record (`admission_binding` with a `policy_binding/1.2` on the
+  `ADMISSION` lane), `verify-proof` re-derives the decision offline (facts,
+  policy, constraints, caller, admission outcome) from the export's
+  disclosures and attachments plus `--policy-document`, `--tenant-keys` and
+  `--approver-set`. It is reported as `decision_replay`: `MATCH`,
+  `NOT_REPLAYABLE` with the missing inputs (never a pass), or `MISMATCH`,
+  which is status `DECISION_REPLAY_MISMATCH` (exit 2) and makes
+  `AUTHORIZATION` `FAILED`. The text output states the outcome on its own line.
+  The Go offline verifier reports the same (same shared parity file).
+  `policy_reevaluation` is still reported. No export discloses tenant
+  settings yet, so a record that seals `tenant_settings_hash` replays to
+  `NOT_REPLAYABLE`. See [replay/README.md](replay/README.md).
 - From 1.15.0, `verify-proof` checks **production effect evidence** (spec 07):
   `intentrax.effect_evidence/0.1` attachments that name the record are checked
   against `EFFECT_VERIFIER` keys of a `published_key_set/1.2` you give with
@@ -159,6 +184,23 @@ Public surfaces:
   fails closed. The exit code is unchanged, and a record without a target
   (every record issued today) reports exactly as before unless you pass
   `--profile`. See [assurance/README.md](assurance/README.md).
+- From 1.19.0, `verify-proof` reads a record's signed **record sequence**
+  (spec 08; `aep.record_sequence`: its number in its tenant's record stream).
+  The report adds `record_sequence`, and the assessment adds a `completeness`
+  block beside the verdict (`reconciliation=NOT_SUPPLIED
+  sequence=NOT_CHECKED`, also printed as a `completeness:` line). One proof
+  alone never shows that no record is missing, so the limitation
+  `COMPLETENESS_NOT_ESTABLISHED` stays. A malformed member, another tenant's
+  stream, or a member that is not the AEP's last fails closed. The exit code
+  is unchanged, and a record without a sequence (every record issued today)
+  reports exactly as before. See [completeness/README.md](completeness/README.md).
+- From 1.21.0, `verify-sequence` checks a **range export** (every proof of
+  one record stream between two numbers) for gaps and forks, and
+  `verify-reconciliation` checks a signed **reconciliation report** against
+  range exports; `verify-proof --range-export … --reconciliation-report …
+  --connector server_id=connector_id` adds the checked completeness block for
+  one proof. The verdict and exit code of `verify-proof` never change. See
+  [completeness/README.md](completeness/README.md).
 
 The published package exports Node-runnable `.js` modules with `.d.ts` type
 declarations and is gated on Node 20 and Node 24.

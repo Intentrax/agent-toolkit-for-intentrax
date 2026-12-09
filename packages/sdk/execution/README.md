@@ -60,7 +60,8 @@ Refused attempts are listed in `refused_attempts` and never count as evidence
 of an unauthorised execution.
 
 **Executor keys.**
-- `INTENTRAX` operators are trusted through the key set.
+- `INTENTRAX` operators are trusted through the key set. A key pinned only
+  for another purpose is `SIGNER_PURPOSE_MISMATCH` (`FAILED`), not unpinned.
 - `TENANT` operators are trusted through every trusted directory snapshot (a
   pinned head, plus the full vouched chain when the directory key is
   supplied). The strictest entry wins.
@@ -71,10 +72,15 @@ of an unauthorised execution.
 derives the verdict again. When the result is `ATTESTED`, it also removes
 `EXECUTE_RECHECK_NOT_ATTESTED`.
 
-This is a library with tests; `verify-proof` uses it from an SDK release on.
-The shared Go/TS case file is coordinated in the session notes
-(`r2b-verifier-wire.md`).
+**`bindsExecutionStatements(record, attachments)`** says whether any
+attachment is an execution statement naming the record. `verify-proof`
+replaces the row only then, as the Go verifier does.
+
+`verify-proof` uses this module (from 1.14.0; Go parity on whole exports
+from 1.18.0). The shared Go/TS files are
+`docs/architecture/specs/vectors/05-execution-attested-cases.json` and
+`r2b-verify-proof-parity.json`.
 
 ```
-node --test execution/test/execution.test.mjs
+node --test execution/test/execution.test.mjs execution/test/verify-proof-parity.test.mjs
 ```

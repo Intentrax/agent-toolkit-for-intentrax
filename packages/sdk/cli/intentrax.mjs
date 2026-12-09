@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.17.0";
+const VERSION = "1.21.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -312,64 +312,36 @@ async function main(argv) {
     }
     return output.status === "PASS" ? 0 : 2;
   }
+  if (command === "verify-sequence" || command === "verify-reconciliation") {
+    // Spec 08 completeness over range exports (SDK 1.21.0; the Go offline
+    // verifier's subcommands of the same names). Usage errors exit 64.
+    const args = [subject, ...rest].filter((value) => value !== undefined);
+    return command === "verify-sequence" ? verifySequenceCommand(args) : verifyReconciliationCommand(args);
+  }
   if (command === "verify-proof") {
     const options = parseVerifyProofOptions(rest);
-    // The transparency-log module loads only with --tlog-trust, so copies of
-    // this CLI without tlog/ (the console's vendored verifier) keep working.
-    if (options.tlogTrust !== "") {
-      options.tlogModule = await import("../tlog/index.mjs");
-    }
-    // Signed pre-approval (specs 01–03): the preapproval/ and envelope/
-    // modules load only when the proof, a key set or a flag needs them, so
-    // copies of this CLI without those directories keep working on every
-    // other proof.
-    if (needsPreapprovalModules(subject, options)) {
+    await loadVerifyProofModules(options, readProofTextForModules(subject));
+    // Range exports and reconciliation reports for this proof (spec 08 §3.5,
+    // SDK 1.21.0): a completeness block beside the verdict, which it never
+    // changes; the exit status is unchanged too.
+    if (options.rangeExports.length > 0 || options.reconciliationReports.length > 0) {
       try {
-        options.preapprovalModule = await import("../preapproval/index.mjs");
-        options.envelopeModule = await import("../envelope/index.mjs");
-        // 1.14.0: caller signatures (spec 04) and execution statements
-        // (spec 05) on the same records.
-        options.callerModule = await import("../caller/index.mjs");
-        options.executionModule = await import("../execution/index.mjs");
+        options.completenessModule = await import("../completeness/index.mjs");
       } catch (error) {
-        fail(`this copy of the CLI cannot verify signed pre-approval records (preapproval/, envelope/, caller/ or execution/ is missing): ${stableErrorMessage(error)}`);
+        fail(`this copy of the CLI cannot check record sequences (completeness/ is missing): ${stableErrorMessage(error)}`);
       }
-      // 1.15.0: production effect evidence (spec 07 §8). Loaded separately so
-      // a copy of this CLI without effects/ keeps working on every proof that
-      // attaches none; one that does attach effect evidence then fails closed.
       try {
-        options.effectsModule = await import("../effects/index.mjs");
-      } catch {
-        options.effectsModule = null;
-      }
-    }
-    // Assurance levels (spec 09 §4, SDK 1.16.0): assurance/ loads only when
-    // the proof seals an assurance_target or --profile is given, for the same
-    // reason. A copy without it fails closed on a record that seals a target.
-    if (options.profile !== "" || proofSealsAepMember(subject, "assurance_target")) {
-      try {
-        options.assuranceModule = await import("../assurance/index.mjs");
+        options.completenessInputs = await loadCompletenessInputs(options);
       } catch (error) {
-        fail(`this copy of the CLI cannot check assurance levels (assurance/ is missing): ${stableErrorMessage(error)}`);
-      }
-      if (options.profile !== "" && !options.assuranceModule.PROFILE_ORDER.includes(options.profile)) {
-        fail(`--profile ${JSON.stringify(options.profile)} is not an assurance profile (${options.assuranceModule.PROFILE_ORDER.join(", ")})`);
-      }
-    }
-    // Rendered-output binding (spec 10): outputbinding/ loads only when the
-    // proof seals one or --answer-file is given, for the same reason.
-    if (options.answerFile !== "" || proofSealsAepMember(subject, "output_binding")) {
-      try {
-        options.outputBindingModule = await import("../outputbinding/index.mjs");
-      } catch (error) {
-        fail(`this copy of the CLI cannot check rendered-output bindings (outputbinding/ is missing): ${stableErrorMessage(error)}`);
+        if (!(error instanceof UsageError)) throw error;
+        fail(error.message);
       }
     }
     const output = verifyProofExportCommand(subject, options);
     const signerOK = output.signer_trust === "TRUSTED" || output.signer_trust === "SANDBOX_NON_TRUST_BEARING";
     const exitCode = output.status === "PASS" || output.status === "SANDBOX_NON_TRUST_BEARING"
       ? 0
-      : output.status === "APPROVAL_EVIDENCE_INVALID" || output.status === "EFFECT_EVIDENCE_INVALID" ? 2
+      : EVIDENCE_FAILURE_STATUSES.has(output.status) ? 2
         : output.status === "ANSWER_MISMATCH" && signerOK ? ANSWER_MISMATCH_EXIT_CODE : SIGNER_TRUST_EXIT_CODE;
     if (options.json) {
       console.log(JSON.stringify(output, null, 2));
@@ -383,6 +355,7 @@ async function main(argv) {
         console.log(`receipt: ${output.receipt_match.status}${output.receipt_match.mismatches ? ` ${output.receipt_match.mismatches.join(",")}` : ""}`);
       }
       console.log(assessmentTable(output.verification_assessment));
+      if (output.decision_replay) console.log(`decision replay: ${options.replayModule.decisionReplayFirstLine(output.decision_replay)}`);
       // Schema 0.2 only (a target or --profile): a level is stated only with
       // VERIFIED_FOR_SCOPE; otherwise the line says which target was not met.
       const statement = options.assuranceModule ? options.assuranceModule.assuranceStatement(output.verification_assessment) : "";
@@ -404,6 +377,16 @@ async function main(argv) {
       if (output.status === "EFFECT_EVIDENCE_INVALID") {
         const failed = output.verification_assessment.assessments.filter((row) => (row.dimension === "EFFECT_OBSERVED" || row.dimension === "EFFECT_CONFIRMED") && row.result === "FAILED");
         console.error(`intentrax: the proof attaches effect evidence for this record that does not check out (${[...new Set(failed.flatMap((row) => row.reasons))].join(",")}); the reported effect must not be relied on.`);
+      }
+      if (output.status === "CALLER_AUTHENTICITY_FAILED" || output.status === "EXECUTION_EVIDENCE_INVALID") {
+        const dimension = output.status === "CALLER_AUTHENTICITY_FAILED" ? "CALLER_AUTHENTICITY" : "EXECUTION_ATTESTED";
+        const failed = output.verification_assessment.assessments.find((row) => row.dimension === dimension);
+        console.error(output.status === "CALLER_AUTHENTICITY_FAILED"
+          ? `intentrax: the caller signature this proof seals does not check out (${failed.reasons.join(",")}); who asked must not be relied on.`
+          : `intentrax: the proof attaches an execution statement for this record that does not check out (${failed.reasons.join(",")}); what ran must not be relied on.`);
+      }
+      if (output.status === "DECISION_REPLAY_MISMATCH") {
+        console.error(`intentrax: the admission decision this proof seals does not replay from its own inputs (${options.replayModule.decisionReplayFirstLine(output.decision_replay)}); the sealed decision must not be relied on.`);
       }
       if (output.transparency?.status === "FAILED") {
         console.error(transparencyFailureMessage(output));
@@ -1208,6 +1191,10 @@ function stableErrorMessage(error) {
   return error && typeof error.message === "string" ? error.message : String(error);
 }
 
+// Statuses for bound evidence that does not check out: exit 2, as for a
+// failed integrity check.
+const EVIDENCE_FAILURE_STATUSES = new Set(["APPROVAL_EVIDENCE_INVALID", "EFFECT_EVIDENCE_INVALID", "CALLER_AUTHENTICITY_FAILED", "EXECUTION_EVIDENCE_INVALID", "DECISION_REPLAY_MISMATCH"]);
+
 function parseVerifyProofOptions(args) {
   const options = {
     json: false,
@@ -1224,7 +1211,11 @@ function parseVerifyProofOptions(args) {
     receiptRef: "",
     effectDefinitions: [],
     requireEffectRecompute: false,
+    callerAudiences: [],
     profile: "",
+    rangeExports: [],
+    reconciliationReports: [],
+    connectors: [],
   };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -1244,6 +1235,10 @@ function parseVerifyProofOptions(args) {
       options.effectDefinitions.push(requireValue(args, ++index, arg));
     } else if (arg === "--require-effect-recompute") {
       options.requireEffectRecompute = true;
+    } else if (arg === "--caller-audience") {
+      // A caller statement audience to accept besides the production
+      // admissions URL, for example a sandbox (spec 04 §8; Go -caller-audience).
+      options.callerAudiences.push(requireValue(args, ++index, arg));
     } else if (arg === "--tenant-keys") {
       options.tenantKeys.push(requireValue(args, ++index, arg));
     } else if (arg === "--approver-set") {
@@ -1262,6 +1257,12 @@ function parseVerifyProofOptions(args) {
       options.tlogTrust = requireValue(args, ++index, arg);
     } else if (arg === "--tlog-bundle") {
       options.tlogBundle = requireValue(args, ++index, arg);
+    } else if (arg === "--range-export") {
+      options.rangeExports.push(requireValue(args, ++index, arg));
+    } else if (arg === "--reconciliation-report") {
+      options.reconciliationReports.push(requireValue(args, ++index, arg));
+    } else if (arg === "--connector") {
+      options.connectors.push(requireValue(args, ++index, arg));
     } else {
       fail(`unknown option: ${arg}`);
     }
@@ -1308,18 +1309,23 @@ const PREAPPROVAL_MARKERS = Object.freeze([
 ]);
 
 // Whether the proof's signed AEP seals the top-level member (aep.output_binding,
-// aep.assurance_target). Decided from the parsed export and AEP, so a JSON
+// aep.assurance_target, aep.record_sequence). Decided from the parsed export and AEP, so a JSON
 // escape such as "\u006futput_binding" cannot hide it; the raw-text check
 // is a fallback for an export that does not parse here (the command reports
 // it). A missing file is reported by the command itself.
-function proofSealsAepMember(path, member) {
-  if (!path) return false;
-  let text;
+// readProofTextForModules reads a proof export for the module predicates
+// below; "" when it cannot be read (the command itself reports that).
+function readProofTextForModules(path) {
+  if (!path) return "";
   try {
-    text = readFileSync(resolve(path), "utf8");
+    return readFileSync(resolve(path), "utf8");
   } catch {
-    return false;
+    return "";
   }
+}
+
+function proofTextSealsAepMember(text, member) {
+  if (text === "") return false;
   try {
     const proofExport = JSON.parse(text);
     const canonical = isRecord(proofExport) && isRecord(proofExport.proof_record) ? proofExport.proof_record.canonical_aep_json : undefined;
@@ -1347,11 +1353,11 @@ function readUTF8TextFile(path, label) {
   }
 }
 
-function needsPreapprovalModules(proofExportPath, options) {
+function needsPreapprovalModules(proofText, options) {
   if (options.tenantKeys.length > 0 || options.approverSets.length > 0 || options.pinDirectoryHeads.length > 0 || options.receiptRef !== "") return true;
-  if (options.effectDefinitions.length > 0 || options.requireEffectRecompute) return true;
-  const paths = [...(proofExportPath ? [proofExportPath] : []), ...options.trustedKeys];
-  for (const path of paths) {
+  if (options.effectDefinitions.length > 0 || options.requireEffectRecompute || options.callerAudiences.length > 0) return true;
+  if (PREAPPROVAL_MARKERS.some((marker) => proofText.includes(marker))) return true;
+  for (const path of options.trustedKeys) {
     let text;
     try {
       text = readFileSync(resolve(path), "utf8");
@@ -1363,12 +1369,102 @@ function needsPreapprovalModules(proofExportPath, options) {
   return false;
 }
 
+// loadVerifyProofModules loads the optional modules verify-proof needs for
+// one proof export (its text) and the options, into options. Each loads only
+// when the proof, a key set or a flag needs it, so copies of this CLI without
+// some directories (the console's vendored verifier) keep working on every
+// other proof.
+async function loadVerifyProofModules(options, proofText) {
+  // The transparency-log module loads only with --tlog-trust, so copies of
+  // this CLI without tlog/ (the console's vendored verifier) keep working.
+  if (options.tlogTrust !== "") {
+    options.tlogModule = await import("../tlog/index.mjs");
+  }
+  // Signed pre-approval (specs 01–03): the preapproval/ and envelope/
+  // modules load only when the proof, a key set or a flag needs them, so
+  // copies of this CLI without those directories keep working on every
+  // other proof.
+  if (needsPreapprovalModules(proofText, options)) {
+    try {
+      options.preapprovalModule = await import("../preapproval/index.mjs");
+      options.envelopeModule = await import("../envelope/index.mjs");
+      // 1.14.0: caller signatures (spec 04) and execution statements
+      // (spec 05) on the same records.
+      options.callerModule = await import("../caller/index.mjs");
+      options.executionModule = await import("../execution/index.mjs");
+    } catch (error) {
+      fail(`this copy of the CLI cannot verify signed pre-approval records (preapproval/, envelope/, caller/ or execution/ is missing): ${stableErrorMessage(error)}`);
+    }
+    // 1.15.0: production effect evidence (spec 07 §8). Loaded separately so
+    // a copy of this CLI without effects/ keeps working on every proof that
+    // attaches none; one that does attach effect evidence then fails closed.
+    try {
+      options.effectsModule = await import("../effects/index.mjs");
+    } catch {
+      options.effectsModule = null;
+    }
+    // 1.20.0: decision replay (spec 06 §5) of admission-lane records. A copy
+    // of this CLI without replay/ fails closed on such a record only.
+    try {
+      options.replayModule = await import("../replay/decision.mjs");
+    } catch {
+      options.replayModule = null;
+    }
+  }
+  // Assurance levels (spec 09 §4, SDK 1.16.0): assurance/ loads only when
+  // the proof seals an assurance_target or --profile is given, for the same
+  // reason. A copy without it fails closed on a record that seals a target.
+  if (options.profile !== "" || proofTextSealsAepMember(proofText, "assurance_target")) {
+    try {
+      options.assuranceModule = await import("../assurance/index.mjs");
+    } catch (error) {
+      fail(`this copy of the CLI cannot check assurance levels (assurance/ is missing): ${stableErrorMessage(error)}`);
+    }
+    if (options.profile !== "" && !options.assuranceModule.PROFILE_ORDER.includes(options.profile)) {
+      fail(`--profile ${JSON.stringify(options.profile)} is not an assurance profile (${options.assuranceModule.PROFILE_ORDER.join(", ")})`);
+    }
+  }
+  // Record sequences (spec 08, SDK 1.19.0): completeness/ loads only when
+  // the proof seals a record_sequence, for the same reason. A copy without
+  // it fails closed on a sequenced record.
+  if (proofTextSealsAepMember(proofText, "record_sequence")) {
+    try {
+      options.completenessModule = await import("../completeness/index.mjs");
+    } catch (error) {
+      fail(`this copy of the CLI cannot check record sequences (completeness/ is missing): ${stableErrorMessage(error)}`);
+    }
+  }
+  // Rendered-output binding (spec 10): outputbinding/ loads only when the
+  // proof seals one or --answer-file is given, for the same reason.
+  if (options.answerFile !== "" || proofTextSealsAepMember(proofText, "output_binding")) {
+    try {
+      options.outputBindingModule = await import("../outputbinding/index.mjs");
+    } catch (error) {
+      fail(`this copy of the CLI cannot check rendered-output bindings (outputbinding/ is missing): ${stableErrorMessage(error)}`);
+    }
+  }
+}
+
 function verifyProofExportCommand(proofExportPath, options) {
   if (!proofExportPath) {
     fail("verify-proof requires a proof export JSON path");
   }
   const resolvedProofExportPath = resolve(proofExportPath);
   const source = readFileSync(resolvedProofExportPath, "utf8");
+  let report = verifyProofExportSource(source, resolvedProofExportPath, resolve(options.reportOut), options);
+  if (options.completenessInputs) {
+    report = withCompletenessInputs(report, parseSingleJSON(source, "proof export").proof_record, options.completenessInputs, options.completenessModule);
+  }
+  const reportData = JSON.stringify(report, null, 2) + "\n";
+  mkdirSync(dirname(resolve(options.reportOut)), { recursive: true });
+  writeFileSync(resolve(options.reportOut), reportData, { mode: 0o600 });
+  return report;
+}
+
+// verifyProofExportSource verifies one proof export (its text) and returns
+// the report without writing it: verify-proof, and every proof of a range
+// export (rangeExportRecords).
+function verifyProofExportSource(source, resolvedProofExportPath, reportPath, options) {
   if (containsForbiddenPrivateMarker(source)) {
     fail("proof export contains private material marker");
   }
@@ -1403,11 +1499,13 @@ function verifyProofExportCommand(proofExportPath, options) {
       envelope: options.envelopeModule,
       caller: options.callerModule,
       execution: options.executionModule,
+      replay: options.replayModule ?? null,
       extras,
       exportHadExtras,
       tenantKeyDocuments: options.tenantKeys.map((path) => readDocument(path, "tenant key directory")),
       approverSetDocuments: options.approverSets.map((path) => readDocument(path, "approver set")),
       pinnedDirectoryHeads: options.pinDirectoryHeads,
+      callerAudiences: options.callerAudiences,
       // An MCP receipt reference (spec 01 §8.5) to compare with the sealed
       // call; undefined without --receipt-ref, null when it is not JSON.
       // Only compared, never copied into the report, so no private-marker
@@ -1440,11 +1538,251 @@ function verifyProofExportCommand(proofExportPath, options) {
       quote: options.quoteFile === "" ? null : readUTF8TextFile(options.quoteFile, "quote"),
     };
   const assuranceInputs = options.assuranceModule === undefined ? null : { module: options.assuranceModule, relyingPartyProfile: options.profile };
-  const report = buildLocalProofVerificationReport(proofExport, resolvedProofExportPath, resolve(options.reportOut), keySets, policyDocuments, transparency, preapproval, outputBindingInputs, assuranceInputs);
-  const reportData = JSON.stringify(report, null, 2) + "\n";
-  mkdirSync(dirname(resolve(options.reportOut)), { recursive: true });
-  writeFileSync(resolve(options.reportOut), reportData, { mode: 0o600 });
-  return report;
+  return buildLocalProofVerificationReport(proofExport, resolvedProofExportPath, reportPath, keySets, policyDocuments, transparency, preapproval, outputBindingInputs, assuranceInputs, options.completenessModule ?? null);
+}
+
+// ---------------------------------------------------------------- completeness
+// Spec 08 over range exports (SDK 1.21.0): the TS twin of the Go offline
+// verifier's verify-sequence, verify-reconciliation and verify-proof
+// -range-export / -reconciliation-report / -connector
+// (engine/cmd/offline-proof-verifier/completeness.go). Both reproduce
+// test-fixtures/record-sequence/completeness-cli-expected.json.
+
+// A usage error of a completeness input (unreadable or malformed range
+// export, key set, report or --connector): exit 64 in the subcommands.
+class UsageError extends Error {}
+
+const RECONCILIATION_EXIT = Object.freeze({ VERIFIED: 0, FAILED: 14, INSUFFICIENT_EVIDENCE: 15 });
+
+// rangeExportRecords reads an intentrax.completeness.range_export/0.1 and
+// verifies each proof in it as verify-proof would (against the key sets of
+// --trusted-keys and the bundled ones; nothing else), without exiting. A
+// proof that fails closed, including on a malformed record_sequence, is a
+// record that did not verify. A record is trusted only with signer trust
+// TRUSTED (Go: TrustedPass). A proof export that does not split (attachments
+// or disclosures that are not arrays) is a usage error, as in Go.
+async function rangeExportRecords(path, trustedKeys, cm) {
+  let source;
+  try {
+    source = readFileSync(resolve(path), "utf8");
+  } catch (error) {
+    throw new UsageError(`cannot read range export ${path}: ${error.code ?? error.message}`);
+  }
+  if (containsForbiddenPrivateMarker(source)) throw new UsageError("range export contains private material marker");
+  let parsed;
+  try {
+    parsed = cm.parseRangeExport(source);
+  } catch (error) {
+    throw new UsageError(stableErrorMessage(error));
+  }
+  const records = [];
+  for (const [index, proof] of parsed.proofs.entries()) {
+    const text = JSON.stringify(proof);
+    const proofOptions = parseVerifyProofOptions([]);
+    proofOptions.trustedKeys = trustedKeys;
+    await loadVerifyProofModules(proofOptions, text);
+    if (proofOptions.preapprovalModule) {
+      try {
+        proofOptions.preapprovalModule.splitProofExport(proof);
+      } catch (error) {
+        throw new UsageError(`range export proof ${index}: ${stableErrorMessage(error)}`);
+      }
+    }
+    let report = null;
+    try {
+      report = failingClosedAsThrow(() => verifyProofExportSource(text, resolve(path), "", proofOptions));
+    } catch (error) {
+      if (!(error instanceof FailedClosed)) throw error;
+    }
+    const record = isRecord(proof.proof_record) ? proof.proof_record : {};
+    records.push(report === null
+      ? { aep_hash: typeof record.aep_hash === "string" ? record.aep_hash : "", tenant_id: typeof record.tenant_id === "string" ? record.tenant_id : "", trusted: false, record_sequence: null, admission: null }
+      : cm.sequenceRecordFromProof(record, trustedRecordReport(report)));
+  }
+  return { streamId: parsed.streamId, records };
+}
+
+// A record counts as trusted in a range only when its signers are trusted
+// and its proof passed: a proof rejected for bound evidence (status
+// EFFECT_EVIDENCE_INVALID and the like) never vouches for its place in a
+// stream (Go: SequenceRecordFromReport, TrustedPass && Status == PASS).
+function trustedRecordReport(report) {
+  return report.signer_trust === "TRUSTED" && report.status === "PASS";
+}
+
+// completenessKeySets parses --trusted-keys (and the bundled sets) once, as
+// a usage error when one is malformed; published_key_set/1.2 needs the
+// preapproval module. Returns {keySets, envelope}.
+async function completenessKeySets(trustedKeys) {
+  let pa = null;
+  let envelope = null;
+  try {
+    pa = await import("../preapproval/index.mjs");
+    envelope = await import("../envelope/index.mjs");
+  } catch {
+    pa = null;
+    envelope = null;
+  }
+  try {
+    return { keySets: failingClosedAsThrow(() => loadPublishedKeySets(trustedKeys, pa)), envelope };
+  } catch (error) {
+    if (error instanceof FailedClosed) throw new UsageError(error.message);
+    throw new UsageError(`cannot read trusted key set: ${error.code ?? stableErrorMessage(error)}`);
+  }
+}
+
+// effectVerifierKeys pins reconciliation-report signers: EFFECT_VERIFIER
+// keys of published_key_set/1.2 sets only (Go TrustedKeySet.EnvelopeKeys); a
+// 1.1 set holds none, so a report is then INSUFFICIENT_EVIDENCE.
+function effectVerifierKeys({ keySets, envelope }) {
+  return envelope === null ? null : envelopeKeyResolver(keySets, "EFFECT_VERIFIER", envelope);
+}
+
+// connectorMap parses --connector server_id=connector_id values.
+function connectorMap(connectors) {
+  const systems = {};
+  for (const mapping of connectors) {
+    const at = mapping.indexOf("=");
+    const server = at < 0 ? "" : mapping.slice(0, at);
+    const connector = at < 0 ? "" : mapping.slice(at + 1);
+    if (server === "" || connector === "") throw new UsageError(`--connector must be server_id=connector_id, got ${JSON.stringify(mapping)}`);
+    systems[server] = connector;
+  }
+  return systems;
+}
+
+function readInput(path, label) {
+  try {
+    return readFileSync(resolve(path), "utf8");
+  } catch (error) {
+    throw new UsageError(`read ${label}: ${error.code ?? error.message}`);
+  }
+}
+
+// loadCompletenessInputs reads verify-proof's --range-export,
+// --reconciliation-report and --connector.
+async function loadCompletenessInputs(options) {
+  const cm = options.completenessModule;
+  const keys = await completenessKeySets(options.trustedKeys);
+  const exports = [];
+  for (const path of options.rangeExports) exports.push((await rangeExportRecords(path, options.trustedKeys, cm)).records);
+  const reports = options.reconciliationReports.map((path) => ({ report: readInput(path, "reconciliation report") }));
+  return { exports, reports, keys: effectVerifierKeys(keys), systems: connectorMap(options.connectors) };
+}
+
+// withCompletenessInputs applies §3.5 to the verified proof: the block
+// replaces the unchecked one on the final assessment, the §4 limitations
+// change, and report_hash is computed again (Go WithCompleteness). The
+// verdict, status and exit code never change.
+function withCompletenessInputs(report, proofRecord, inputs, cm) {
+  const record = cm.sequenceRecordFromProof(proofRecord, trustedRecordReport(report));
+  const block = cm.assessCompleteness(record, inputs);
+  if (block === null) return report;
+  const { report_hash: _previous, ...rest } = report;
+  const withoutHash = { ...rest, verification_assessment: cm.applyCompleteness(report.verification_assessment, block), report_hash: "" };
+  return Object.freeze({ ...withoutHash, report_hash: sha256Hex(LOCAL_PROOF_VERIFY_DOMAIN + canonicalJson(withoutHash)) });
+}
+
+// parseCompletenessArgs reads --name value / --flag arguments. Unknown
+// options and stray arguments are usage errors.
+function parseCompletenessArgs(args, { single = [], repeated = [], flags = [] }) {
+  const out = { json: false };
+  for (const name of repeated) out[name] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    const name = arg.startsWith("--") ? arg.slice(2) : "";
+    if (flags.includes(name)) {
+      out[name] = true;
+    } else if (single.includes(name) || repeated.includes(name)) {
+      const value = args[++index];
+      if (value === undefined || value === "") throw new UsageError(`${arg} requires a value`);
+      if (single.includes(name)) out[name] = value;
+      else out[name].push(value);
+    } else {
+      throw new UsageError(`unknown argument: ${arg}`);
+    }
+  }
+  return out;
+}
+
+async function loadCompletenessModule() {
+  try {
+    return await import("../completeness/index.mjs");
+  } catch (error) {
+    fail(`this copy of the CLI cannot check record sequences (completeness/ is missing): ${stableErrorMessage(error)}`);
+  }
+}
+
+// verify-sequence --export <range.json> [--trusted-keys <set.json>] [--json]:
+// §2.4 over one range export. CONTIGUOUS exits 0, GAPS 30, FORKED 31,
+// VERIFICATION_FAILED 14, usage 64.
+async function verifySequenceCommand(args) {
+  const cm = await loadCompletenessModule();
+  try {
+    const options = parseCompletenessArgs(args, { single: ["export"], repeated: ["trusted-keys"], flags: ["json"] });
+    if (!options.export) throw new UsageError("verify-sequence needs --export <range.json>");
+    await completenessKeySets(options["trusted-keys"]);
+    const { streamId, records } = await rangeExportRecords(options.export, options["trusted-keys"], cm);
+    const report = cm.checkSequence(records, { streamId });
+    if (options.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (report.result === cm.SEQUENCE_RESULT.VERIFICATION_FAILED) {
+      console.log(`sequence: ${report.result} reasons=${report.reasons.join(",")}`);
+    } else {
+      console.log(`sequence: ${report.result} stream=${report.stream_id} first=${report.first_sequence} last=${report.last_sequence} gaps=${report.gaps.length} forks=${report.forks.length} chain_breaks=${report.chain_breaks.length}`);
+      console.log(`limitation: ${cm.COMPLETENESS_LIMITATION.TAIL_NOT_ANCHORED} ${cm.COMPLETENESS_LIMITATION_TEXT[cm.COMPLETENESS_LIMITATION.TAIL_NOT_ANCHORED]}`);
+    }
+    return cm.sequenceExitCode(report.result);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(`intentrax verify-sequence: ${error.message}`);
+    return cm.SEQUENCE_EXIT.USAGE;
+  }
+}
+
+// verify-reconciliation --report <rec.json> --export <range.json> [--export …]
+// [--disclosures <inventory.json>] [--trusted-keys <set.json>]
+// [--connector server_id=connector_id …] [--json]: §3.5 for a signed
+// reconciliation report. VERIFIED exits 0, FAILED 14, INSUFFICIENT_EVIDENCE
+// 15, usage 64.
+async function verifyReconciliationCommand(args) {
+  const cm = await loadCompletenessModule();
+  try {
+    const options = parseCompletenessArgs(args, { single: ["report", "disclosures"], repeated: ["export", "trusted-keys", "connector"], flags: ["json"] });
+    if (!options.report || options.export.length === 0) throw new UsageError("verify-reconciliation needs --report <rec.json> and at least one --export <range.json>");
+    const keys = effectVerifierKeys(await completenessKeySets(options["trusted-keys"]));
+    const report = readInput(options.report, "reconciliation report");
+    let inventory = null;
+    if (options.disclosures) {
+      const text = readInput(options.disclosures, "inventory disclosure");
+      try {
+        inventory = JSON.parse(text);
+      } catch {
+        inventory = text; // not JSON: the re-match reports INVENTORY_MALFORMED
+      }
+    }
+    const exports = [];
+    for (const path of options.export) exports.push((await rangeExportRecords(path, options["trusted-keys"], cm)).records);
+    const systems = connectorMap(options.connector);
+    // The payload is checked, not printed (as the Go verifier).
+    const { payload: _payload, ...check } = cm.checkReconciliation({ report, exports, inventory, systems }, keys);
+    if (options.json) {
+      console.log(JSON.stringify(check, null, 2));
+    } else {
+      const dash = (value) => (value === undefined || value === "" ? "-" : value);
+      console.log(`reconciliation: ${check.status} code=${dash(check.code)} report_id=${dash(check.report_id)} result=${dash(check.result)} rematch=${check.rematch.status}`);
+      if (check.status === cm.CHECK_STATUS.VERIFIED) {
+        const [code] = cm.completenessLimitationCodes([cm.COMPLETENESS_LIMITATION.NOT_ESTABLISHED], { reconciliation: check.result, sequence: cm.COMPLETENESS_SEQUENCE.CONTIGUOUS });
+        console.log(`records of this system and period: ${code} ${cm.COMPLETENESS_LIMITATION_TEXT[code]}`);
+      }
+    }
+    return check.status === cm.CHECK_STATUS.VERIFIED ? RECONCILIATION_EXIT.VERIFIED
+      : check.status === cm.CHECK_STATUS.INSUFFICIENT_EVIDENCE ? RECONCILIATION_EXIT.INSUFFICIENT_EVIDENCE : RECONCILIATION_EXIT.FAILED;
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(`intentrax verify-reconciliation: ${error.message}`);
+    return cm.SEQUENCE_EXIT.USAGE;
+  }
 }
 
 // A receipt reference is unauthenticated and only ever compared: text that is
@@ -1551,52 +1889,131 @@ function buildTransparencyReport(proofRecordHash, transparency) {
 // Appends the optional TRANSPARENCY row after the fixed dimensions and
 // re-derives the verdict over every row. No profile requires the row, so it
 // can lower a verdict (FAILED) but never raise one.
-// R2b (SDK 1.14.0): CALLER_AUTHENTICITY (spec 04 §8) when the record seals a
-// caller statement, and EXECUTION_ATTESTED (spec 05 §6) when the export
-// attaches execution statements. Each is added only when its evidence is
-// present, so every other report is unchanged. Both read the same tenant key
-// directory inputs as approval evidence; executor keys operated by Intentrax
-// come from published_key_set/1.2 EXECUTOR_ATTESTATION keys.
+// R2b (SDK 1.14.0; Go parity in 1.18.0, offlineproof/r2b_assessment.go):
+// effect evidence first, then EXECUTION_ATTESTED (spec 05 §6) when an
+// execution statement attached to the export binds to this record, then the
+// optional CALLER_AUTHENTICITY row (spec 04 §8) when the record seals a caller
+// statement, in the Go verifier's order. Each is added only when its evidence
+// is present, so every other report is unchanged. Both read the same tenant
+// key directory inputs as approval evidence. An INTENTRAX executor key
+// resolves against every trust-bearing key of the key sets with its purpose,
+// so a statement signed with another purpose's key is SIGNER_PURPOSE_MISMATCH
+// (FAILED) rather than unpinned.
 function withR2bDimensions(assessment, { preapproval, record, aepJSON, admissionBinding, opened, keySets }) {
-  if (preapproval === null || admissionBinding === null || !preapproval.caller || !preapproval.execution) return assessment;
+  if (preapproval === null || !preapproval.caller || !preapproval.execution) return assessment;
+  let out = withEffectEvidence(assessment, { preapproval, record, aepJSON, admissionBinding, opened, keySets });
   const directoryInputs = {
     directories: [...preapproval.extras.directories, ...preapproval.tenantKeyDocuments],
     pinnedDirectoryHeads: preapproval.pinnedDirectoryHeads,
     directoryKeys: envelopeKeyResolver(keySets, "TENANT_KEY_DIRECTORY", preapproval.envelope),
   };
-  let out = assessment;
-  const callerRow = preapproval.caller.assessCallerAuthenticity(record.tenant_id, admissionBinding, directoryInputs);
-  if (callerRow !== null) out = withOptionalDimension(out, callerRow, preapproval.caller.CALLER_LIMITATION_TEXT);
   const attachments = preapproval.extras.attachments;
-  const statementsAttached = attachments.some((item) => {
+  let executionId = "";
+  try {
+    executionId = String(JSON.parse(aepJSON).execution_id ?? "");
+  } catch {
+    executionId = "";
+  }
+  const executionRecord = { tenantID: record.tenant_id, aepHash: record.aep_hash, executionId, registryEntryId: record.registry_entry_id };
+  // As Go's CheckExecutionAttested: only statements naming this record
+  // replace the row; an export whose statements name other records keeps it.
+  if (preapproval.execution.bindsExecutionStatements(executionRecord, attachments)) {
+    const executionRow = preapproval.execution.assessExecutionAttested(executionRecord, admissionBinding, {
+      ...directoryInputs,
+      attachments,
+      executorKeys: keySets.length === 0 ? null : purposeKeyResolver(keySets, "EXECUTOR_ATTESTATION", preapproval.envelope),
+      openings: preapproval.extras.openings,
+      opened: opened === null || opened.argumentsHash === "" ? null : opened,
+    });
+    out = preapproval.execution.applyExecutionAttested(out, executionRow);
+  }
+  const callerRow = preapproval.caller.assessCallerAuthenticity(record.tenant_id, admissionBinding, { ...directoryInputs, allowedAudiences: preapproval.callerAudiences });
+  if (callerRow !== null) out = withOptionalDimension(out, callerRow, preapproval.caller.CALLER_LIMITATION_TEXT);
+  return out;
+}
+
+// Decision replay in verify-proof (spec 06 §5), the TS twin of the Go
+// verifier's CheckDecisionReplay (decision_replay_verify.go). The inputs are
+// the export's disclosures and attachments plus the relying party's own
+// documents, in one decision_inputs/0.1 document: the policy document whose
+// source hash is the sealed one (supplied or disclosed first, then the bundled
+// registry), the first disclosed arguments and fact map, every opening and
+// attachment, and every approver set and tenant key directory. No export
+// discloses tenant settings yet. The trust anchors are the ones the
+// verifier's own approval and caller checks use.
+function replayAdmissionDecision(record, aepJSON, binding, policyDocuments, preapproval, keySets) {
+  if (preapproval.replay === null) {
+    fail("this copy of the CLI cannot replay admission decisions (replay/ is missing); the proof is an admission record, so verification fails closed");
+  }
+  const extras = preapproval.extras;
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const inputs = { schema_version: preapproval.replay.DECISION_INPUTS_SCHEMA_VERSION, aep_hash: record.aep_hash };
+  const policyDocument = replayPolicyDocumentText(binding.source_policy_hash, preapproval.module.ADMISSION_REQUEST_EVENT_FIELDS, policyDocuments);
+  if (policyDocument !== null) inputs.policy_document = policyDocument;
+  if (extras.arguments.length > 0 && isObject(extras.arguments[0])) inputs.arguments = extras.arguments[0];
+  if (extras.factMaps.length > 0 && isObject(extras.factMaps[0])) inputs.fact_map = extras.factMaps[0];
+  if (extras.openings.length > 0) inputs.openings = extras.openings.map((o) => ({ commitment: o.commitment, opening: o.opening }));
+  // Disclosed items as they are; the relying party's files when they are JSON.
+  const documents = (disclosed, suppliedTexts) => [...disclosed, ...suppliedTexts.map(parseJsonOrUndefined).filter((item) => item !== undefined)];
+  const approvals = documents(extras.attachments, []);
+  if (approvals.length > 0) inputs.approvals = approvals;
+  const approverSets = documents(extras.approverSets, preapproval.approverSetDocuments);
+  if (approverSets.length > 0) inputs.approver_sets = approverSets;
+  const directories = documents(extras.directories, preapproval.tenantKeyDocuments);
+  if (directories.length > 0) inputs.tenant_key_directories = directories;
+  try {
+    return preapproval.replay.replayDecision({ tenantID: record.tenant_id, aepHash: record.aep_hash, canonicalAEPJSON: aepJSON }, inputs, {
+      pinnedDirectoryHeads: preapproval.pinnedDirectoryHeads,
+      directoryKeys: envelopeKeyResolver(keySets, "TENANT_KEY_DIRECTORY", preapproval.envelope),
+      approvalServiceKeys: envelopeKeyResolver(keySets, "APPROVAL_SERVICE", preapproval.envelope),
+      allowedAudiences: preapproval.callerAudiences,
+    });
+  } catch (error) {
+    fail(`proof export verification failed closed: decision replay: ${stableErrorMessage(error)}`);
+  }
+}
+
+function parseJsonOrUndefined(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// The text of the policy document whose source policy hash is the sealed one
+// under the admission request profile, or null (Go: replayPolicyDocument).
+function replayPolicyDocumentText(sourcePolicyHash, allowedEventFields, policyDocuments) {
+  const matches = (document) => {
     try {
-      const env = preapproval.envelope.parseEnvelope(typeof item === "string" ? item : JSON.stringify(item));
-      return env.payloadType === preapproval.execution.EXECUTION_STATEMENT_PAYLOAD_TYPE;
+      return compilePolicyDocument(document, allowedEventFields).source_policy_hash === sourcePolicyHash;
     } catch {
       return false;
     }
-  });
-  if (statementsAttached) {
-    let executionId = "";
-    try {
-      executionId = String(JSON.parse(aepJSON).execution_id ?? "");
-    } catch {
-      executionId = "";
-    }
-    const executionRow = preapproval.execution.assessExecutionAttested(
-      { tenantID: record.tenant_id, aepHash: record.aep_hash, executionId, registryEntryId: record.registry_entry_id },
-      admissionBinding,
-      {
-        ...directoryInputs,
-        attachments,
-        executorKeys: envelopeKeyResolver(keySets, "EXECUTOR_ATTESTATION", preapproval.envelope),
-        openings: preapproval.extras.openings,
-        opened,
-      },
-    );
-    out = preapproval.execution.applyExecutionAttested(out, executionRow);
+  };
+  for (const document of policyDocuments) {
+    if (matches(document)) return document;
   }
-  return withEffectEvidence(out, { preapproval, record, aepJSON, admissionBinding, opened, keySets });
+  if (/^[a-f0-9]{64}$/.test(sourcePolicyHash)) {
+    const url = new URL(`${sourcePolicyHash}.json`, BUILT_IN_POLICY_REGISTRY_URL);
+    if (existsSync(url)) {
+      const document = readFileSync(url, "utf8");
+      if (matches(document)) return document;
+    }
+  }
+  return null;
+}
+
+// A decision that does not replay from its own inputs makes AUTHORIZATION
+// FAILED (spec 06 §3.2) and the verdict is derived again (Go:
+// applyDecisionReplay). Otherwise the assessment is unchanged.
+function withDecisionReplay(assessment, replay) {
+  if (replay === null || replay.result !== "MISMATCH") return assessment;
+  const assessments = assessment.assessments.map((row) => (row.dimension === "AUTHORIZATION"
+    ? { ...row, result: "FAILED", reasons: [...row.reasons, `DECISION_REPLAY_MISMATCH:${replay.first_mismatch}`] }
+    : row));
+  const results = Object.fromEntries(assessments.map((a) => [a.dimension, a.result]));
+  return { ...assessment, verdict: deriveAssuranceVerdict(results, assessment.assurance_profile), assessments };
 }
 
 // Production effect evidence (spec 07 §6.2/§8, SDK 1.15.0; the TS twin of the
@@ -1640,13 +2057,18 @@ function withEffectEvidence(assessment, { preapproval, record, aepJSON, admissio
   return effects.applyEffectEvidence(assessment, check, effects.EFFECT_LIMITATION_TEXT);
 }
 
-// EFFECT_VERIFIER keys across the key sets (least trusting entry decides, as
-// for every other purpose). A key pinned only for another purpose is handed
-// over with that purpose, so the effects check reports
-// SIGNER_PURPOSE_MISMATCH instead of an unpinned signer (Go parity).
+// Keys of one purpose (EFFECT_VERIFIER, EXECUTOR_ATTESTATION) across the key
+// sets (least trusting entry decides, as for every other purpose). A key
+// pinned only for another purpose is handed over with that purpose, so the
+// check reports SIGNER_PURPOSE_MISMATCH instead of an unpinned signer (Go
+// parity: EffectKeyResolver hands over every trust-bearing key).
 function effectKeyResolver(keySets, envelope) {
+  return purposeKeyResolver(keySets, "EFFECT_VERIFIER", envelope);
+}
+
+function purposeKeyResolver(keySets, wanted, envelope) {
   const isV12 = (set) => set.schema_version === "intentrax.trust.published_key_set/1.2";
-  const strict = envelopeKeyResolver(keySets, "EFFECT_VERIFIER", envelope);
+  const strict = envelopeKeyResolver(keySets, wanted, envelope);
   return {
     resolveKey(keyId, keyVersion) {
       const hit = strict === null ? undefined : strict.resolveKey(keyId, keyVersion);
@@ -1655,7 +2077,7 @@ function effectKeyResolver(keySets, envelope) {
         for (const key of set.keys) {
           if (key.key_id !== keyId || key.key_version !== keyVersion || key.trust_bearing !== true) continue;
           const purpose = isV12(set) && typeof key.purpose === "string" && key.purpose !== "" ? key.purpose : "AEP_RECORD";
-          if (purpose !== "EFFECT_VERIFIER") {
+          if (purpose !== wanted) {
             return envelope.pinnedKeys([{ keyId, keyVersion, publicKeyHex: key.public_key_material, purpose }]).resolveKey(keyId, keyVersion);
           }
         }
@@ -1709,7 +2131,7 @@ function transparencyFailureMessage(report) {
   return `intentrax: the transparency-log inclusion bundle did not verify against the pinned trust document (${codes}); this proof is NOT shown to be in the log and the bundle must not be relied on.`;
 }
 
-function buildLocalProofVerificationReport(proofExport, proofExportPath, reportPath, keySets, policyDocuments = [], transparency = null, preapproval = null, outputBindingInputs = null, assuranceInputs = null) {
+function buildLocalProofVerificationReport(proofExport, proofExportPath, reportPath, keySets, policyDocuments = [], transparency = null, preapproval = null, outputBindingInputs = null, assuranceInputs = null, completenessModule = null) {
   const invalid = validateProofLookupExport(proofExport);
   if (invalid.length > 0) {
     fail(`proof export verification failed closed: ${invalid.join(",")}`);
@@ -1735,6 +2157,17 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   const answerChecks = ob === null || outputBindingInputs.answer === null
     ? null
     : ob.checkAnswerAndQuote(outputBinding.binding, outputBindingInputs.answer, outputBindingInputs.quote);
+  // A record sequence sealed in the signed AEP (aep.record_sequence, spec 08
+  // §2.1) must be well formed, in the record's own tenant stream and the
+  // AEP's last member (or followed only by a valid assurance_target), or
+  // verification fails closed (spec 08 §5.1; checked before the target, as
+  // in the Go verifier).
+  const recordSequence = completenessModule === null
+    ? { sequence: null, invalid: [] }
+    : completenessModule.sealedRecordSequence(record.canonical_aep_json, { tenantId: record.tenant_id, aepHash: record.aep_hash });
+  if (recordSequence.invalid.length > 0) {
+    fail(`proof export verification failed closed: ${recordSequence.invalid.join(",")}`);
+  }
   // An assurance target sealed in the signed AEP (aep.assurance_target,
   // spec 09 §3.1) must be well formed, L1–L3 and the AEP's last member, or
   // verification fails closed. It is the minimum profile the record is
@@ -1796,6 +2229,11 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     directoryKeys: envelopeKeyResolver(keySets, "TENANT_KEY_DIRECTORY", preapproval.envelope),
     approvalServiceKeys: envelopeKeyResolver(keySets, "APPROVAL_SERVICE", preapproval.envelope),
   });
+  // Decision replay (spec 06 §5) of an admission-lane record, as the Go
+  // verifier's CheckDecisionReplay; null for every other record.
+  const decisionReplay = admissionBinding !== null && v12 && policyBinding.binding.evaluated_facts?.lane === "ADMISSION"
+    ? replayAdmissionDecision(record, aepJSON, policyBinding.binding, allPolicyDocuments, preapproval, keySets)
+    : null;
   // A sealed admission decision carries the record's signing time.
   const signingTime = admissionBinding === null ? null : preapproval.envelope.parseTime(admissionBinding.decided_at);
   const trust = classifySignerTrust(signatures.signers, keySets, signingTime, preapproval === null ? null : preapproval.envelope.parseTime);
@@ -1803,7 +2241,7 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   const assessmentInput = { signerTrust: trust.signer_trust, keySetSupplied: keySets.length > 0, policyBinding: policyBinding.binding, policyReevaluation };
   const legacyAssessment = pa === null
     ? buildLegacyVerificationAssessment(assessmentInput)
-    : withR2bDimensions(pa.buildPreapprovalAssessment({ ...assessmentInput, admissionBinding, approvalEvidence }), {
+    : withR2bDimensions(withDecisionReplay(pa.buildPreapprovalAssessment({ ...assessmentInput, admissionBinding, approvalEvidence }), decisionReplay), {
       preapproval, record, aepJSON, admissionBinding, opened, keySets,
     });
   // A FAILED transparency check is never hidden: status names it and the
@@ -1814,6 +2252,15 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
   // Effect evidence that names this record but is not authentic, or that
   // disagrees with its own recomputation, is FAILED (spec 07 §8): never hidden.
   const effectEvidenceInvalid = legacyAssessment.assessments.some((row) => (row.dimension === "EFFECT_OBSERVED" || row.dimension === "EFFECT_CONFIRMED") && row.result === "FAILED");
+  const sequencedAssessment = completenessModule === null || recordSequence.sequence === null
+    ? legacyAssessment
+    : completenessModule.applyCompleteness(legacyAssessment, completenessModule.uncheckedCompleteness({ record_sequence: recordSequence.sequence }));
+  // A sealed caller signature that does not check out (spec 04 §8), or an
+  // execution statement for this record that is not authentic or is
+  // inconsistent (spec 05 §6 rows 1 and 9), is FAILED: never hidden (the Go
+  // verifier's report status FAIL).
+  const callerAuthenticityFailed = legacyAssessment.assessments.some((row) => row.dimension === "CALLER_AUTHENTICITY" && row.result === "FAILED");
+  const executionEvidenceInvalid = legacyAssessment.assessments.some((row) => row.dimension === "EXECUTION_ATTESTED" && row.result === "FAILED");
   const policyStatement = policyBinding.binding === null
     ? ""
     : v12
@@ -1830,6 +2277,9 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     // ANSWER_MISMATCH: exit 1, or 3 when the signers are not trusted either.
     status: approvalEvidenceInvalid ? "APPROVAL_EVIDENCE_INVALID"
       : effectEvidenceInvalid ? "EFFECT_EVIDENCE_INVALID"
+      : callerAuthenticityFailed ? "CALLER_AUTHENTICITY_FAILED"
+      : executionEvidenceInvalid ? "EXECUTION_EVIDENCE_INVALID"
+      : decisionReplay !== null && decisionReplay.result === "MISMATCH" ? "DECISION_REPLAY_MISMATCH"
       : tlog !== null && tlog.status === "FAILED" ? "TRANSPARENCY_FAILED"
         : answerChecks !== null && answerChecks.answer_check.status !== "MATCH" ? "ANSWER_MISMATCH"
           : signerStatus,
@@ -1876,12 +2326,19 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     ...(admissionBinding === null ? {} : { admission_binding: admissionBinding, admission_binding_statement: pa.admissionBindingStatement(admissionBinding) }),
     ...(approvalEvidence.length === 0 ? {} : { approval_evidence: approvalEvidence }),
     ...(preapproval === null || !preapproval.exportHadExtras ? {} : { disclosures: opened.report }),
+    // Decision replay of an admission-lane record (spec 06 §5; same member as
+    // the Go verifier): MATCH, MISMATCH (status DECISION_REPLAY_MISMATCH) or
+    // NOT_REPLAYABLE with the missing inputs. policy_reevaluation stays.
+    ...(decisionReplay === null ? {} : { decision_replay: decisionReplay }),
     // Rendered-output binding (spec 10; same members as the Go verifier):
     // the binding as sealed and who computed its hash, in words. A
     // PRODUCER_DECLARED_AT_ISSUANCE binding never reads as computed by
     // Intentrax. answer_check / quote_check only with --answer-file /
     // --quote-file.
     ...(outputBinding.binding === null ? {} : { output_binding: outputBinding.binding, output_binding_statement: ob.outputBindingStatement(outputBinding.binding) }),
+    // The record's place in its tenant's record stream (spec 08 §2.1; same
+    // member as the Go verifier), present only when the AEP seals one.
+    ...(recordSequence.sequence === null ? {} : { record_sequence: recordSequence.sequence }),
     // The record's signed assurance target (spec 09 §3.1; same member as the
     // Go verifier), present only when the AEP seals one.
     ...(assuranceTarget.target === null ? {} : { assurance_target: assuranceTarget.target }),
@@ -1918,7 +2375,13 @@ function buildLocalProofVerificationReport(proofExport, proofExportPath, reportP
     // assessment is schema intentrax.verification.assessment/0.2 (with
     // assurance_level, target_level and profile_source); without both it is
     // exactly as before.
-    verification_assessment: withAssuranceSelection(tlog === null ? legacyAssessment : withTransparencyAssessment(legacyAssessment, tlog, transparency.tlog), assuranceInputs, assuranceTarget.target),
+    // A sequenced record (spec 08 §5.4) carries a completeness block beside
+    // the verdict, applied before the transparency row as in the Go verifier:
+    // reconciliation NOT_SUPPLIED and sequence NOT_CHECKED, limitations
+    // unchanged. Without record_sequence the assessment is exactly as before.
+    verification_assessment: withAssuranceSelection(
+      tlog === null ? sequencedAssessment : withTransparencyAssessment(sequencedAssessment, tlog, transparency.tlog),
+      assuranceInputs, assuranceTarget.target),
     // Present only with --tlog-trust: transparency-log inclusion of this
     // record (VERIFIED, VERIFIED_UNWITNESSED, NOT_PRESENT or FAILED).
     ...(tlog === null ? {} : { transparency: tlog }),
@@ -2616,7 +3079,18 @@ function assessmentTable(assessment) {
     lines.push(("  " + row.map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] + 2))).join("")).trimEnd());
   }
   lines.push(`limitations: ${assessment.limitations.map((limitation) => limitation.code).join(", ")}`);
+  // Spec 08 §5.4: only for a record that seals a record_sequence; the same
+  // wording as the Go verifier's "completeness:" line.
+  if (assessment.completeness) lines.push(`completeness: ${completenessDescription(assessment.completeness)}`);
   return lines.join("\n");
+}
+
+function completenessDescription(block) {
+  const parts = [`reconciliation=${block.reconciliation}`, `sequence=${block.sequence}`];
+  if (block.report_id) parts.push(`report_id=${block.report_id}`);
+  if (block.record_flag) parts.push(`record_flag=${block.record_flag}`);
+  if (block.reasons.length > 0) parts.push(`reasons=${block.reasons.join(",")}`);
+  return parts.join(" ");
 }
 
 function signerTrustMessage(report) {
@@ -3820,7 +4294,25 @@ function requireValue(args, index, option) {
   return value;
 }
 
+// A range export (spec 08 §2.4) is checked proof by proof: one that fails
+// closed is a record that did not verify, not the end of the run (as the Go
+// verifier's readRangeExport). While failClosedThrows is set, fail() throws
+// FailedClosed instead of exiting.
+class FailedClosed extends Error {}
+let failClosedThrows = false;
+
+function failingClosedAsThrow(fn) {
+  const previous = failClosedThrows;
+  failClosedThrows = true;
+  try {
+    return fn();
+  } finally {
+    failClosedThrows = previous;
+  }
+}
+
 function fail(message) {
+  if (failClosedThrows) throw new FailedClosed(message);
   console.error(`intentrax: ${message}`);
   printHelp();
   process.exit(2);
@@ -3832,7 +4324,9 @@ function printHelp() {
 Usage:
   intentrax init <adapter> [--dry-run] [--force] [--json] [--output-dir <dir>] [--base-url <url>] [--tenant-id <tenant>]
   intentrax check-init --output-dir <dir> [--json]
-  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--effect-definition <definition.json>] [--require-effect-recompute] [--profile <assurance-profile>] [--json] [--report-out <file>]
+  intentrax verify-proof <proof-export.json> [--answer-file <answer.txt> [--quote-file <quote.txt>]] [--trusted-keys <key-set.json>] [--policy-document <policy.json>] [--tlog-trust <transparency-log.json> [--tlog-bundle <proof.tlog.json>]] [--tenant-keys <directory.json>] [--approver-set <approver-set.json>] [--pin-directory-head <hex>] [--receipt-ref <receipt-ref.json>] [--caller-audience <url>] [--effect-definition <definition.json>] [--require-effect-recompute] [--profile <assurance-profile>] [--range-export <range.json> …] [--reconciliation-report <rec.json> …] [--connector <server_id=connector_id> …] [--json] [--report-out <file>]
+  intentrax verify-sequence --export <range.json> [--trusted-keys <key-set.json>] [--json]
+  intentrax verify-reconciliation --report <rec.json> --export <range.json> [--export …] [--disclosures <inventory.json>] [--trusted-keys <key-set.json>] [--connector <server_id=connector_id> …] [--json]
   intentrax verify-pdf-receipt <receipt.pdf> --pdf-hash <X-Intentrax-PDF-Hash> [--json] [--report-out <file>]
   intentrax sandbox [--scenario confirmed|contradicted] [--check <read-only-check.mjs>] [--dir <dir>] [--json]
   intentrax sandbox verify <bundle.json> [--keys <local-key-set.json>] [--issuer-keys <pinned-external-issuers.json>] [--require-external-issuer <issuer>]... [--json]
@@ -3892,6 +4386,13 @@ Proof export verification:
                                   not check out
     EFFECT_EVIDENCE_INVALID    2  effect evidence attached for this record is not
                                   authentic or disagrees with its recomputation
+    CALLER_AUTHENTICITY_FAILED 2  the caller signature the record seals does
+                                  not check out (spec 04)
+    EXECUTION_EVIDENCE_INVALID 2  an execution statement attached for this
+                                  record is not authentic or is inconsistent
+                                  (spec 05)
+    DECISION_REPLAY_MISMATCH   2  the admission decision does not replay from
+                                  its own inputs (spec 06)
     any integrity or signature failure exits 2 (failed closed)
 
   A proof that seals a policy binding (AEP 1.1) also gets policy_reevaluation:
@@ -3901,6 +4402,16 @@ Proof export verification:
   trust/policies), re-runs the policy engine and requires every sealed value
   to come out identical. MATCH or NOT_RECHECKED (with a reason); a re-run that
   disagrees fails closed (exit 2).
+
+  An admission record (admission_binding with a policy_binding/1.2 on the
+  ADMISSION lane) also gets decision_replay (spec 06 §5), as in the Go
+  offline verifier: facts -> policy -> constraints -> caller -> admission
+  outcome, re-derived offline from the export's disclosures and attachments
+  plus --policy-document, --tenant-keys and --approver-set. MATCH,
+  NOT_REPLAYABLE (with the missing inputs; never a pass) or MISMATCH, which
+  is status DECISION_REPLAY_MISMATCH and makes AUTHORIZATION FAILED. A
+  "decision replay:" line states the outcome. No export discloses tenant
+  settings yet, so a record that seals tenant_settings_hash is NOT_REPLAYABLE.
 
   The report also carries verification_assessment, printed as a table: the
   assurance profile (every proof issued today is LEGACY_DECISION_RECORD,
@@ -3929,6 +4440,37 @@ Proof export verification:
   example, "Target L2, not met: INSUFFICIENT_EVIDENCE (...)"). A malformed or
   L4 target fails closed (exit 2). The exit code is unchanged; without a
   target or --profile the report is exactly as before.
+
+  Record sequences (spec 08, 1.19.0): a record that seals a record_sequence
+  (its number in its tenant's record stream) is reported with it
+  (record_sequence: stream_id, sequence_number, previous_aep_hash), and its
+  assessment carries a completeness block beside the verdict:
+  reconciliation=NOT_SUPPLIED sequence=NOT_CHECKED, printed as a
+  "completeness:" line. One proof alone never shows that no record is
+  missing, so COMPLETENESS_NOT_ESTABLISHED stays. A malformed member, another
+  tenant's stream, or a member that is not the AEP's last fails closed
+  (exit 2). The exit code is unchanged; a record without record_sequence
+  (every record issued today) reports exactly as before.
+
+  Completeness over a record stream (spec 08, 1.21.0; the Go offline
+  verifier's commands of the same names). A range export
+  (intentrax.completeness.range_export/0.1) holds every proof export of one
+  stream between two numbers; each proof is verified as verify-proof would,
+  against --trusted-keys and the bundled key sets, and one that does not
+  verify counts as a record that did not verify.
+    verify-sequence checks the stream: CONTIGUOUS exits 0, GAPS 30, FORKED 31
+    (two records at one number, or a broken previous_aep_hash link),
+    VERIFICATION_FAILED 14, usage 64.
+    verify-reconciliation checks a signed reconciliation report
+    (intentrax.reconciliation_report/0.1): its EFFECT_VERIFIER signer
+    (published_key_set/1.2), each examined range against a CONTIGUOUS
+    export, and with --disclosures the inventory hash and a re-run of the
+    match; --connector maps an MCP server to the report's connector.
+    VERIFIED exits 0, FAILED 14, INSUFFICIENT_EVIDENCE 15, usage 64.
+    verify-proof --range-export / --reconciliation-report / --connector add
+    the checked completeness block for one proof and apply the limitation
+    change (COMPLETENESS_SCOPED_TO_RECONCILED_SYSTEM, COMPLETENESS_GAPS_FLAGGED,
+    COMPLETENESS_TAIL_NOT_ANCHORED). The verdict and exit code never change.
 
   Transparency-log inclusion is opt-in: --tlog-trust pins a transparency-log
   trust document (intentrax.trust.transparency_log/0: log key, witness keys,
@@ -3966,8 +4508,14 @@ Proof export verification:
   their signature and key first (a forged attachment can lower the result,
   never raise it), then the call, the admission window and the outcome.
   Intentrax-operated executor keys come from EXECUTOR_ATTESTATION keys of a
-  published_key_set/1.2 given with --trusted-keys; tenant-operated ones from
-  the tenant key directory. A statement checked as ATTESTED also removes
+  published_key_set/1.2 given with --trusted-keys (a key pinned only for
+  another purpose is SIGNER_PURPOSE_MISMATCH); tenant-operated ones from
+  the tenant key directory. Only statements that name this record replace
+  the row. --caller-audience <url> accepts a caller statement audience
+  besides the production admissions URL (for example a sandbox). A FAILED
+  caller signature is status CALLER_AUTHENTICITY_FAILED and a FAILED
+  execution statement EXECUTION_EVIDENCE_INVALID (exit 2); 1.18.0 matches
+  the Go offline verifier row for row. A statement checked as ATTESTED also removes
   EXECUTE_RECHECK_NOT_ATTESTED.
   Production effect evidence (spec 07, 1.15.0): intentrax.effect_evidence/0.1
   attachments that name the record are checked against EFFECT_VERIFIER keys
