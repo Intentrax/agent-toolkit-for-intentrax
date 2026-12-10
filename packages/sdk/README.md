@@ -150,9 +150,10 @@ Public surfaces:
   which is status `DECISION_REPLAY_MISMATCH` (exit 2) and makes
   `AUTHORIZATION` `FAILED`. The text output states the outcome on its own line.
   The Go offline verifier reports the same (same shared parity file).
-  `policy_reevaluation` is still reported. No export discloses tenant
-  settings yet, so a record that seals `tenant_settings_hash` replays to
-  `NOT_REPLAYABLE`. See [replay/README.md](replay/README.md).
+  `policy_reevaluation` is still reported. From 1.22.0 the export's
+  `TENANT_SETTINGS` disclosure (the settings version the record sealed) is
+  a replay input; without it a record that seals `tenant_settings_hash`
+  replays to `NOT_REPLAYABLE`. See [replay/README.md](replay/README.md).
 - From 1.15.0, `verify-proof` checks **production effect evidence** (spec 07):
   `intentrax.effect_evidence/0.1` attachments that name the record are checked
   against `EFFECT_VERIFIER` keys of a `published_key_set/1.2` you give with

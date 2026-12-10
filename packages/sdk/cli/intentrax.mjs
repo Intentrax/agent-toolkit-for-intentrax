@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.21.0";
+const VERSION = "1.22.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -1938,8 +1938,9 @@ function withR2bDimensions(assessment, { preapproval, record, aepJSON, admission
 // documents, in one decision_inputs/0.1 document: the policy document whose
 // source hash is the sealed one (supplied or disclosed first, then the bundled
 // registry), the first disclosed arguments and fact map, every opening and
-// attachment, and every approver set and tenant key directory. No export
-// discloses tenant settings yet. The trust anchors are the ones the
+// attachment, every approver set and tenant key directory, and the disclosed
+// tenant settings whose hash is the sealed one (TENANT_SETTINGS, from 1.22.0).
+// The trust anchors are the ones the
 // verifier's own approval and caller checks use.
 function replayAdmissionDecision(record, aepJSON, binding, policyDocuments, preapproval, keySets) {
   if (preapproval.replay === null) {
@@ -1952,6 +1953,8 @@ function replayAdmissionDecision(record, aepJSON, binding, policyDocuments, prea
   if (policyDocument !== null) inputs.policy_document = policyDocument;
   if (extras.arguments.length > 0 && isObject(extras.arguments[0])) inputs.arguments = extras.arguments[0];
   if (extras.factMaps.length > 0 && isObject(extras.factMaps[0])) inputs.fact_map = extras.factMaps[0];
+  const tenantSettings = replayTenantSettings(aepJSON, extras.tenantSettings, preapproval.replay.tenantSettingsHash);
+  if (tenantSettings !== null) inputs.tenant_settings = tenantSettings;
   if (extras.openings.length > 0) inputs.openings = extras.openings.map((o) => ({ commitment: o.commitment, opening: o.opening }));
   // Disclosed items as they are; the relying party's files when they are JSON.
   const documents = (disclosed, suppliedTexts) => [...disclosed, ...suppliedTexts.map(parseJsonOrUndefined).filter((item) => item !== undefined)];
@@ -1971,6 +1974,27 @@ function replayAdmissionDecision(record, aepJSON, binding, policyDocuments, prea
   } catch (error) {
     fail(`proof export verification failed closed: decision replay: ${stableErrorMessage(error)}`);
   }
+}
+
+// The disclosed tenant settings whose hash is the sealed tenant_settings_hash,
+// else the first disclosed object (replay then rejects it, never silently
+// drops it); null when none is disclosed (Go: replayTenantSettings).
+function replayTenantSettings(aepJSON, disclosed, tenantSettingsHash) {
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const sealedHash = JSON.parse(aepJSON).admission_binding?.tenant_settings_hash;
+  let first = null;
+  for (const settings of disclosed) {
+    if (!isObject(settings)) continue;
+    let hash = null;
+    try {
+      hash = tenantSettingsHash(settings);
+    } catch {
+      hash = null;
+    }
+    if (hash !== null && hash === sealedHash) return settings;
+    if (first === null) first = settings;
+  }
+  return first;
 }
 
 function parseJsonOrUndefined(text) {
@@ -4410,8 +4434,9 @@ Proof export verification:
   plus --policy-document, --tenant-keys and --approver-set. MATCH,
   NOT_REPLAYABLE (with the missing inputs; never a pass) or MISMATCH, which
   is status DECISION_REPLAY_MISMATCH and makes AUTHORIZATION FAILED. A
-  "decision replay:" line states the outcome. No export discloses tenant
-  settings yet, so a record that seals tenant_settings_hash is NOT_REPLAYABLE.
+  "decision replay:" line states the outcome. Exports disclose the tenant
+  settings a record sealed (TENANT_SETTINGS); without them a record that
+  seals tenant_settings_hash is NOT_REPLAYABLE.
 
   The report also carries verification_assessment, printed as a table: the
   assurance profile (every proof issued today is LEGACY_DECISION_RECORD,

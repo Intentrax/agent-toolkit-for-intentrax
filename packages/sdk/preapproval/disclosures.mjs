@@ -28,6 +28,9 @@ const DISCLOSURE_MEMBERS = Object.freeze({
   TENANT_KEY_DIRECTORY: "directory",
   FACT_MAP: "fact_map",
   POLICY_DOCUMENT: "policy_document",
+  // The tenant admission settings a record sealed as tenant_settings_hash
+  // (spec 06 §3.4), used by decision replay.
+  TENANT_SETTINGS: "tenant_settings",
 });
 const HEX64 = /^[0-9a-f]{64}$/;
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -71,7 +74,7 @@ export function goStringFields(object, fields) {
 // `attachments` and `disclosures`, so result_hash is computed as before.
 export function splitProofExport(exportValue) {
   if (!isObject(exportValue)) throw new Error("proof export is not a JSON object");
-  const extras = { attachments: [], arguments: [], openings: [], approverSets: [], directories: [], factMaps: [], policyDocuments: [], ignored: [] };
+  const extras = { attachments: [], arguments: [], openings: [], approverSets: [], directories: [], factMaps: [], policyDocuments: [], tenantSettings: [], ignored: [] };
   if (!own(exportValue, "attachments") && !own(exportValue, "disclosures")) return { lookup: exportValue, extras };
   const lookup = {};
   for (const [k, v] of Object.entries(exportValue)) if (k !== "attachments" && k !== "disclosures") lookup[k] = v;
@@ -96,7 +99,7 @@ function addDisclosure(extras, index, item) {
   const member = DISCLOSURE_MEMBERS[item.type];
   if (!own(DISCLOSURE_MEMBERS, item.type)) return extras.ignored.push(`${index}:UNKNOWN_TYPE`);
   if (!own(item, member) || Object.keys(item).length !== 2) return extras.ignored.push(`${index}:MALFORMED`);
-  const target = { ARGUMENTS: "arguments", APPROVER_SET: "approverSets", TENANT_KEY_DIRECTORY: "directories", FACT_MAP: "factMaps", POLICY_DOCUMENT: "policyDocuments" }[item.type];
+  const target = { ARGUMENTS: "arguments", APPROVER_SET: "approverSets", TENANT_KEY_DIRECTORY: "directories", FACT_MAP: "factMaps", POLICY_DOCUMENT: "policyDocuments", TENANT_SETTINGS: "tenantSettings" }[item.type];
   return extras[target].push(item[member]);
 }
 

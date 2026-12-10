@@ -13,8 +13,9 @@ of every admission-lane record (spec 06 §5) and reports it as
 `decision_replay`, exactly as the Go offline verifier does
 (`offlineproof/decision_replay_verify.go`). The inputs are the export's
 disclosures and attachments plus `--policy-document`, `--tenant-keys` and
-`--approver-set`; no export discloses tenant settings yet, so a record that
-seals `tenant_settings_hash` replays to `NOT_REPLAYABLE`. A `MISMATCH` is
+`--approver-set`. From 1.22.0 exports disclose the tenant settings a record
+sealed (`TENANT_SETTINGS`); without them a record that seals
+`tenant_settings_hash` replays to `NOT_REPLAYABLE`. A `MISMATCH` is
 status `DECISION_REPLAY_MISMATCH` (exit 2) and makes `AUTHORIZATION`
 `FAILED`; `policy_reevaluation` is still reported next to it.
 `intentrax replay decision|execution` and the public verify facade come in
