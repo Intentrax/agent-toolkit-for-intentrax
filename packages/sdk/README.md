@@ -249,6 +249,16 @@ npx @intentrax/sdk init cursor --force
 npx @intentrax/sdk check-init --output-dir .
 ```
 
+For the hosted engine, pass your engine tenant (shown on Engine Access in the
+console) and the hosted base URL. `INTENTRAX_TENANT_ID` (from 1.23.0) and
+`INTENTRAX_BASE_URL` work in place of the flags; a flag wins over the variable.
+With neither, init targets a locally run engine (`http://127.0.0.1:8080`,
+tenant `tenant-local-dev`).
+
+```bash
+npx @intentrax/sdk init claude-code --base-url https://api.intentrax.com --tenant-id YOUR_ENGINE_TENANT_ID
+```
+
 The MVP-native adapter set is Claude Code, Cursor, MCP, LangChain, LangGraph,
 and Vercel AI SDK. The same command also exposes expanded scaffold aliases for
 Custom Agent, CrewAI, AutoGen, OpenClaw, n8n, and DeepFlow so teams can try the

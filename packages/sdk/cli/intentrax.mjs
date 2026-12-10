@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildAgentGatewayAdmissionEnvelope, buildLegacyVerificationAssessment, compilePolicyDocument, deriveAssuranceVerdict, evaluateCompiledPolicy, policyReevaluationMismatches } from "../index.js";
 
-const VERSION = "1.22.0";
+const VERSION = "1.23.0";
 const ADMISSION_SCHEMA_VERSION = "intentrax.runtime.agent_admission_request/1.0";
 const INIT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_init/1.0";
 const ACTION_RECEIPT_SCHEMA_VERSION = "intentrax.onboarding.agent_adapter_action_receipt/1.0";
@@ -46,6 +46,9 @@ const ANSWER_MISMATCH_EXIT_CODE = 1;
 const LOCAL_PDF_RECEIPT_VERIFICATION_SCHEMA_VERSION = "intentrax.sdk.local_pdf_receipt_verification_report/1.0";
 const LOCAL_PDF_RECEIPT_VERIFIER_VERSION = "intentrax-typescript-cli-local-pdf-receipt-verifier/1.0";
 const ENDPOINT = "/v1/agent/admissions";
+const LOCAL_BASE_URL = "http://127.0.0.1:8080";
+const HOSTED_BASE_URL = "https://api.intentrax.com";
+const LOCAL_TENANT_ID = "tenant-local-dev";
 const DOMAIN = "INTENTRAX_AGENT_ADAPTER_INIT_V1";
 const ACTION_RECEIPT_DOMAIN = "INTENTRAX_AGENT_ADAPTER_ACTION_RECEIPT_V1";
 const HOST_WIRING_GUIDE_DOMAIN = "INTENTRAX_AGENT_ADAPTER_HOST_WIRING_GUIDE_V1";
@@ -307,6 +310,14 @@ async function main(argv) {
       console.log(JSON.stringify(output, null, 2));
     } else if (output.status === "PASS") {
       console.log(`Intentrax init verification PASS: adapter=${output.adapter_name} hook=${output.hook_starter.file_path} offline=true`);
+    } else if (!existsSync(join(resolve(options.outputDir), ".intentrax"))) {
+      // Nothing to check: say so plainly instead of listing every missing file.
+      console.error(`Intentrax init verification FAIL: there is no .intentrax folder in ${resolve(options.outputDir)}. Run init there first, for example:`);
+      // Name the checked folder unless it is the current one, so the command
+      // initializes the folder that was checked, not wherever it is pasted.
+      const dirArg = resolve(options.outputDir) === process.cwd() ? "" : ` --output-dir ${/\s/.test(options.outputDir) ? JSON.stringify(options.outputDir) : options.outputDir}`;
+      console.error(`  npx @intentrax/sdk init claude-code --base-url ${HOSTED_BASE_URL} --tenant-id YOUR_ENGINE_TENANT_ID${dirArg}`);
+      console.error("Your engine tenant id is shown on Engine Access in the console: https://console.intentrax.com/app/customer/engine-access");
     } else {
       console.error(`Intentrax init verification FAIL: ${output.errors.map((error) => error.field).join(", ")}`);
     }
@@ -440,7 +451,14 @@ async function main(argv) {
   console.log(`Endpoint: ${output.normalized_contract.endpoint}`);
   console.log(`Next: set INTENTRAX_API_KEY, then run from ${output.submit_sample.working_directory}:`);
   console.log(output.submit_sample.curl);
-  console.log("Note: the default base URL http://127.0.0.1:8080 targets a locally run Intentrax engine; the hosted engine base URL is https://api.intentrax.com (override with --base-url or INTENTRAX_BASE_URL).");
+  // Only when the local default is in effect: a --base-url (or
+  // INTENTRAX_BASE_URL) the developer chose needs no note.
+  if (options.baseUrl === LOCAL_BASE_URL) {
+    console.log(`Note: the default base URL ${LOCAL_BASE_URL} targets a locally run Intentrax engine; the hosted engine base URL is ${HOSTED_BASE_URL} (override with --base-url or INTENTRAX_BASE_URL).`);
+  }
+  if (options.tenantId === LOCAL_TENANT_ID && options.baseUrl !== LOCAL_BASE_URL) {
+    console.log(`Note: ${LOCAL_TENANT_ID} is the local placeholder tenant. For the hosted engine, run init again with --tenant-id YOUR_ENGINE_TENANT_ID (or set INTENTRAX_TENANT_ID); the id is shown on Engine Access in the console.`);
+  }
   console.log("Get a free INTENTRAX_API_KEY (admissions and verification, no signed proofs) by signing in: https://console.intentrax.com/sign-in?return_to=%2Fapp%2Fcustomer%2Fengine-access%3Ftrack%3Dfree — execute keys and your sandbox base URL follow a production review: https://www.intentrax.com/request-architectural-review");
   // check-init requires --output-dir; print the directory init just wrote to.
   const checkDir = options.outputDir || ".";
@@ -455,8 +473,8 @@ function parseOptions(args) {
     force: false,
     json: false,
     outputDir: "",
-    baseUrl: process.env.INTENTRAX_BASE_URL || "http://127.0.0.1:8080",
-    tenantId: "tenant-local-dev",
+    baseUrl: process.env.INTENTRAX_BASE_URL || LOCAL_BASE_URL,
+    tenantId: process.env.INTENTRAX_TENANT_ID || LOCAL_TENANT_ID,
   };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
